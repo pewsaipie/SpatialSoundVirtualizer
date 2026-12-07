@@ -2,7 +2,13 @@
 
 A minimal native Java app (minSdk 29 / Android 10) that demonstrates the supported Android playback-capture path and a simple real-time stereo-width stage.
 
-## Build
+## Build with GitHub Actions (cloud)
+
+The workflow at `.github/workflows/android-build.yml` runs on pushes to `main` or `arena/**`, pull requests into `main`, and manual dispatch. It installs JDK 17, Gradle 8.9, and Android SDK 35, then runs `assembleDebug` and uploads the APK as the `spatial-sound-debug-apk` artifact for 14 days.
+
+To download it after a successful run, open the repository's **Actions** tab, choose the **Android APK** run, and download the artifact from the run summary. On a pull request, open its **Checks** or **Actions** run and follow the same artifact link. The APK is `app-debug.apk` inside the downloaded artifact.
+
+## Local build
 
 Open the repository root in Android Studio with Android SDK 35 installed, or from the root run:
 
@@ -10,7 +16,7 @@ Open the repository root in Android Studio with Android SDK 35 installed, or fro
 gradle assembleDebug
 ```
 
-The debug APK is normally written to `app/build/outputs/apk/debug/app-debug.apk`. This workspace did not have Java, Gradle, or an Android SDK available, so the source has not been compiled here and no APK is included yet.
+The debug APK is normally written to `app/build/outputs/apk/debug/app-debug.apk`. This workspace does not have Java, Gradle, or an Android SDK available, so the build must run in GitHub Actions or a configured local Android environment.
 
 ## Test on device
 

@@ -14,4 +14,4 @@ See [Product and technical design](docs/PRODUCT_DESIGN.md) for technical boundar
 
 ## Current status
 
-The native Android project is scaffolded under `app/`. It requires Android Studio/Gradle and an Android 10+ device to build and test. This workspace has no Java/Android SDK installed, so the APK has not yet been built or device-tested.
+The native Android project is scaffolded under `app/`. The **Android APK** GitHub Actions workflow builds a debug APK on pushes to `main`/`arena/**`, pull requests into `main`, or manual dispatch; successful runs upload `spatial-sound-debug-apk` for 14 days. See [Android capture prototype](app/README.md) for local build and artifact instructions. This workspace has no Java/Android SDK installed, so the APK has not yet been built or device-tested here.
