@@ -29,5 +29,4 @@ final class StereoWidthProcessor {
             pcm[i + 1] = (short) outRight;
         }
     }
-    }
 }
