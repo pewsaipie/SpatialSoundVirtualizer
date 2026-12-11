@@ -15,7 +15,8 @@ class Renderer {
 public:
   bool prepare(const PrepareConfig& config);
   void setBypass(bool bypass) noexcept { bypass_.store(bypass, std::memory_order_relaxed); }
-  bool loadSofa(const char* path); // control thread only; false if built without libmysofa or file invalid
+  // Control-thread only. Optional error output distinguishes missing support, parser errors, and tap limits.
+  bool loadSofa(const char* path, char* errorMessage = nullptr, std::size_t errorCapacity = 0);
   void processBlock(const StereoBlock& block) noexcept;
   std::size_t latencySamples() const noexcept { return 0; }
 private:

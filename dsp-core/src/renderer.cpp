@@ -19,19 +19,44 @@ bool Renderer::prepare(const PrepareConfig& c) {
   for(auto& conv:convolvers_) { if(!conv.prepare(maxBlock_,c.hrtfTaps)||!conv.setImpulseResponse(identity.data(),identity.size())) return false; }
   return true;
 }
-bool Renderer::loadSofa(const char* path) {
+bool Renderer::loadSofa(const char* path, char* errorMessage, std::size_t errorCapacity) {
+  const auto fail = [errorMessage, errorCapacity](const char* message) {
+    if (errorMessage && errorCapacity) std::snprintf(errorMessage, errorCapacity, "%s", message);
+    return false;
+  };
 #if defined(OPENATMOS_HAS_MYSOFA)
-  if(!path) return false;
-  int taps=0, err=0; auto* sofa=mysofa_open(path,sampleRate_,&taps,&err); if(!sofa||err||taps<=0||static_cast<std::size_t>(taps)>hrtfTaps_){ if(sofa)mysofa_close(sofa); return false; }
-  std::vector<float> left(static_cast<std::size_t>(taps)),right(static_cast<std::size_t>(taps)); float dl=0,dr=0;
-  constexpr float az[12]={-30,30,0,0,-110,110,-150,150,-30,30,-150,150};
-  constexpr float el[12]={0,0,0,0,0,0,0,0,45,45,45,45};
-  for(std::size_t s=0;s<kSpeakerCount;++s){ const float a=az[s]*0.01745329252f,e=el[s]*0.01745329252f; mysofa_getfilter_float(sofa,std::cos(e)*std::sin(a),std::cos(e)*std::cos(a),std::sin(e),left.data(),right.data(),&dl,&dr);
-    if(static_cast<std::size_t>(taps)>left.size()||!convolvers_[s*2].setImpulseResponse(left.data(),std::min(left.size(),static_cast<std::size_t>(taps)))||!convolvers_[s*2+1].setImpulseResponse(right.data(),std::min(right.size(),static_cast<std::size_t>(taps)))){mysofa_close(sofa);return false;}
+  if (!path || !*path) return fail("SOFA path is empty.");
+  int taps = 0, err = 0;
+  auto* sofa = mysofa_open(path, sampleRate_, &taps, &err);
+  if (!sofa || err != 0) {
+    if (sofa) mysofa_close(sofa);
+    if (errorMessage && errorCapacity) std::snprintf(errorMessage, errorCapacity, "mysofa_open failed (error=%d, taps=%d).", err, taps);
+    return false;
   }
-  mysofa_close(sofa); return true;
+  if (taps <= 0 || static_cast<std::size_t>(taps) > hrtfTaps_) {
+    if (errorMessage && errorCapacity) std::snprintf(errorMessage, errorCapacity, "SOFA requires %d taps; renderer capacity is %zu.", taps, hrtfTaps_);
+    mysofa_close(sofa);
+    return false;
+  }
+  std::vector<float> left(static_cast<std::size_t>(taps)), right(static_cast<std::size_t>(taps));
+  float dl = 0, dr = 0;
+  constexpr float az[12] = {-30,30,0,0,-110,110,-150,150,-30,30,-150,150};
+  constexpr float el[12] = {0,0,0,0,0,0,0,0,45,45,45,45};
+  for (std::size_t s = 0; s < kSpeakerCount; ++s) {
+    const float a = az[s] * 0.01745329252f, e = el[s] * 0.01745329252f;
+    mysofa_getfilter_float(sofa, std::cos(e)*std::sin(a), std::cos(e)*std::cos(a), std::sin(e), left.data(), right.data(), &dl, &dr);
+    if (!convolvers_[s*2].setImpulseResponse(left.data(), static_cast<std::size_t>(taps)) ||
+        !convolvers_[s*2+1].setImpulseResponse(right.data(), static_cast<std::size_t>(taps))) {
+      mysofa_close(sofa);
+      return fail("Could not install SOFA impulse responses in the prepared renderer.");
+    }
+  }
+  mysofa_close(sofa);
+  if (errorMessage && errorCapacity) errorMessage[0] = '\0';
+  return true;
 #else
-  (void)path; return false;
+  (void)path;
+  return fail("This executable was built without libmysofa support.");
 #endif
 }
 void Renderer::processBlock(const StereoBlock& b) noexcept {
