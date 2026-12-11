@@ -1,13 +1,42 @@
-# Spatial Sound Virtualizer
+# OpenAtmos
 
-A small Android app for applying simple **Movie, Music, Voice, and Bass** presets to device playback. This iteration removes playback capture and re-output: it does not ask for microphone or screen-sharing consent, and it does not create a second copy of the audio.
+OpenAtmos is an open-source spatial-audio engine project. This repository retains the existing Android output-effects prototype while introducing a decoupled, portable C++17 DSP core and desktop WAV testbench. Phase 1 is a development foundation; it does not claim calibrated HRTF quality or full production-ready multi-channel rendering.
 
-## How this build applies effects
+## Phase 1 layout
 
-The app attempts Android's legacy **global output-mix AudioEffect** path (audio session `0`) using the platform Equalizer, BassBoost, and Virtualizer APIs. On phones that still expose/control that path, DSP is applied to the original system mix, so it can affect playback from other apps without loopback duplication. Android now deprecates global-mix insert effects, and OEM firmware may refuse or not implement them; the app reports failure rather than silently replaying captured audio. Actual support must be tested on the target Nothing Phone.
+```text
+AGENTS.md                         mandatory real-time DSP rules
+CLAUDE.md                         agent instructions (points to AGENTS.md)
+CMakeLists.txt                    CMake project and optional libmysofa FetchContent
+dsp-core/include/openatmos        public C++17 real-time API
+dsp-core/src                     FFT convolver, upmixer, room, limiter, renderer
+desktop-cli                      WAV renderer and RTF benchmark
+tests                            convolution and allocation-contract tests
+scripts/download-hrtf.sh         downloads MIT KEMAR SOFA on demand
+app                              existing Android output-effects prototype (unchanged)
+docs/PRODUCT_DESIGN.md           original Android app/product scope
+```
 
-The presets are modest EQ curves and optional platform bass/virtualization effects. They are not a Dolby Atmos decoder, and do not guarantee Atmos-equivalent processing or spatial metadata.
+### Test with GitHub Actions
 
-## Build
+The **OpenAtmos DSP Phase 1** workflow (`.github/workflows/openatmos-dsp.yml`) runs on relevant DSP/CLI/test changes pushed to `main` or `arena/**`, on pull requests targeting `main`, and on manual dispatch. In GitHub, open **Actions → OpenAtmos DSP Phase 1 → Run workflow** to start it manually. A successful run builds the offline configuration, runs CTest, generates a short stereo WAV, invokes the CLI, and verifies the output WAV format. The workflow deliberately disables libmysofa fetching, so this checks the build and processing pipeline but does not validate real SOFA HRTF loading or perceived spatial quality.
 
-The **Android APK** GitHub Actions workflow builds a debug APK on pushes to `main`/`arena/**`, pull requests into `main`, or manual dispatch; successful runs upload `spatial-sound-debug-apk` for 14 days. See [app build and test notes](app/README.md) and [product/technical design](docs/PRODUCT_DESIGN.md).
+### Build and test locally
+
+```sh
+cmake -S . -B build -DOPENATMOS_FETCH_MYSOFA=OFF
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+`OPENATMOS_FETCH_MYSOFA` defaults to ON and FetchContent builds libmysofa for SOFA loading; disable it for offline builds (the renderer then starts with identity FIRs). SOFA loading requires the host zlib development package. The dataset is intentionally not committed. Obtain it with `scripts/download-hrtf.sh`; dataset license and provenance are documented in that script.
+
+```sh
+./build/desktop-cli/openatmos-render input.wav output.wav [path/to/file.sofa]
+```
+
+WAV accepts PCM 16/24/32-bit or float32 and 2–8 channels (channels beyond stereo are downmixed using common center/surround coefficients before spatialization). Supported rates are 44.1, 48, and 96 kHz. The CLI prints RTF; `<0.05x` is a performance target, not guaranteed on every host. Validate with long recordings, SOFA data, CPU profiling, and listening tests before treating this as production-ready.
+
+## Real-time contract
+
+All callback constraints are mandatory; see [AGENTS.md](AGENTS.md). Prepare resources off the audio thread, process only caller-provided fixed-size blocks, and communicate controls through lock-free atomics. Current callback code performs no heap allocation, filesystem work, logging, or locking. Phase 1 uses a local radix-2 FFT overlap-save FIR path, a Mid/Side 7.1.4 distributor, a lightweight eight-line room tail, and a -0.5 dBFS sample-peak limiter. Detailed perceptual validation and the later Android JNI/Compose and ARM NEON phases are not included yet.

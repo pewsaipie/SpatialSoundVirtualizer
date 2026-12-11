@@ -9,3 +9,7 @@ local.properties
 *.jks
 *.keystore
 keystore.properties
+
+# Downloaded datasets and generated audio
+/assets/hrtf/*.sofa
+*.wav

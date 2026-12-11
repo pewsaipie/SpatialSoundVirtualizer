@@ -1,0 +1,78 @@
+name: OpenAtmos DSP Phase 1
+
+on:
+  push:
+    branches:
+      - main
+      - "arena/**"
+    paths:
+      - "CMakeLists.txt"
+      - "dsp-core/**"
+      - "desktop-cli/**"
+      - "tests/**"
+      - ".github/workflows/openatmos-dsp.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "CMakeLists.txt"
+      - "dsp-core/**"
+      - "desktop-cli/**"
+      - "tests/**"
+      - ".github/workflows/openatmos-dsp.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test-cli:
+    name: Build, test, and CLI smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v5
+
+      - name: Configure (offline DSP build)
+        run: cmake -S . -B build -DOPENATMOS_FETCH_MYSOFA=OFF -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build --parallel 2
+
+      - name: Run DSP tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Generate stereo WAV test input
+        run: |
+          python3 - <<'PY'
+          import math
+          import struct
+          import wave
+
+          sample_rate = 48000
+          frame_count = sample_rate
+          with wave.open("build/ci-input.wav", "wb") as wav:
+              wav.setnchannels(2)
+              wav.setsampwidth(2)
+              wav.setframerate(sample_rate)
+              frames = bytearray()
+              for i in range(frame_count):
+                  sample = int(10000 * math.sin(2 * math.pi * 440 * i / sample_rate))
+                  frames.extend(struct.pack("<hh", sample, sample))
+              wav.writeframes(frames)
+          PY
+
+      - name: Render CLI smoke-test output
+        run: build/desktop-cli/openatmos-render build/ci-input.wav build/ci-output.wav
+
+      - name: Verify generated WAV
+        run: |
+          python3 - <<'PY'
+          import wave
+          with wave.open("build/ci-output.wav", "rb") as wav:
+              assert wav.getnchannels() == 2, wav.getnchannels()
+              assert wav.getframerate() == 48000, wav.getframerate()
+              assert wav.getnframes() == 48000, wav.getnframes()
+          print("CLI output WAV has the expected stereo format, sample rate, and frame count.")
+          PY
