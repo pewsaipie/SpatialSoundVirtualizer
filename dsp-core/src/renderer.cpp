@@ -40,11 +40,13 @@ bool Renderer::loadSofa(const char* path, char* errorMessage, std::size_t errorC
   }
   std::vector<float> left(static_cast<std::size_t>(taps)), right(static_cast<std::size_t>(taps));
   float dl = 0, dr = 0;
-  constexpr float az[12] = {-30,30,0,0,-110,110,-150,150,-30,30,-150,150};
+  // libmysofa/SOFA coordinates: +X is forward, +Y is the listener's left,
+  // +Z is up. Azimuth is positive toward the left from the forward axis.
+  constexpr float az[12] = {30,-30,0,0,110,-110,150,-150,30,-30,150,-150};
   constexpr float el[12] = {0,0,0,0,0,0,0,0,45,45,45,45};
   for (std::size_t s = 0; s < kSpeakerCount; ++s) {
     const float a = az[s] * 0.01745329252f, e = el[s] * 0.01745329252f;
-    mysofa_getfilter_float(sofa, std::cos(e)*std::sin(a), std::cos(e)*std::cos(a), std::sin(e), left.data(), right.data(), &dl, &dr);
+    mysofa_getfilter_float(sofa, std::cos(e)*std::cos(a), std::cos(e)*std::sin(a), std::sin(e), left.data(), right.data(), &dl, &dr);
     if (!convolvers_[s*2].setImpulseResponse(left.data(), static_cast<std::size_t>(taps)) ||
         !convolvers_[s*2+1].setImpulseResponse(right.data(), static_cast<std::size_t>(taps))) {
       mysofa_close(sofa);
