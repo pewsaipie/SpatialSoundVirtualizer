@@ -110,7 +110,7 @@ inline void upmixBlock(InputLayout layout, const float* interleaved,
         const float ambient = side * 0.62f;
         fl[i] = l;
         fr[i] = r;
-        c[i] = mid * 0.25f;
+        c[i] = mid * 0.70f;
         lfe[i] = 0.0f;
         sl[i] = ambient;
         sr[i] = -ambient;

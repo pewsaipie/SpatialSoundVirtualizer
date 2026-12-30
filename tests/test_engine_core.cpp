@@ -136,7 +136,7 @@ static void testUpmix() {
 
   for (int i = 0; i < 512; ++i) { in[i * 2] = 1.f; in[i * 2 + 1] = 1.f; }
   upmixBlock(InputLayout::Stereo, in, 2, 512, ptrs);
-  CHECK(std::abs(bufs[kSpeakerC][0] - 0.25f) < 1e-6, "stereo C gentle anchor");
+  CHECK(std::abs(bufs[kSpeakerC][0] - 0.70f) < 1e-6, "stereo C anchor (v9)");
   CHECK(std::abs(bufs[kSpeakerSL][0]) < 1e-6, "stereo SL silent for pure mid");
 
   float in6[512 * 6];
@@ -479,19 +479,21 @@ static void testConditioner() {
   }
 
   {
-    // Mix = 0 must silence every derived channel (and the synthesised
-    // stereo centre) while leaving the fronts bit-untouched: that is
-    // the transparent A/B mode against the dry file.
+    // Mix = 0 must silence every derived surround/height channel
+    // while leaving the fronts bit-untouched. The synthesised
+    // stereo centre stays (v9 measured-HRIR fill: without it the
+    // FL+FR ear sum dips ~9 dB near 1.3 kHz and OFF sounds hollow).
     cond.reset();
     cond.setMix(0.0f);
     std::mt19937 rng(11);
     std::uniform_real_distribution<float> unif(-0.8f, 0.8f);
     float flRef[512];
+    float cRef[512];
     for (int i = 0; i < 512; ++i) {
       flRef[i] = unif(rng);
       spk[kSpeakerFL][i] = flRef[i];
       spk[kSpeakerFR][i] = unif(rng);
-      spk[kSpeakerC][i] = unif(rng);
+      spk[kSpeakerC][i] = cRef[i] = unif(rng);
       spk[kSpeakerSL][i] = unif(rng);
       spk[kSpeakerSR][i] = unif(rng);
       spk[kSpeakerRL][i] = unif(rng);
@@ -500,16 +502,18 @@ static void testConditioner() {
       spk[kSpeakerTRR][i] = unif(rng);
     }
     cond.process(ptrs, InputLayout::Stereo, 512);
-    bool frontsSame = true, derivedZero = true;
+    bool frontsSame = true, derivedZero = true, centreSame = true;
     for (int i = 0; i < 512; ++i) {
       frontsSame &= (spk[kSpeakerFL][i] == flRef[i]);
-      derivedZero &= (spk[kSpeakerC][i] == 0.0f && spk[kSpeakerSL][i] == 0.0f &&
+      centreSame &= (spk[kSpeakerC][i] == cRef[i]);
+      derivedZero &= (spk[kSpeakerSL][i] == 0.0f &&
                       spk[kSpeakerSR][i] == 0.0f && spk[kSpeakerRL][i] == 0.0f &&
                       spk[kSpeakerRR][i] == 0.0f && spk[kSpeakerTFL][i] == 0.0f &&
                       spk[kSpeakerTRR][i] == 0.0f);
     }
     CHECK(frontsSame, "mix=0 leaves fronts untouched");
-    CHECK(derivedZero, "mix=0 silences derived channels + synth centre");
+    CHECK(derivedZero, "mix=0 silences derived channels");
+    CHECK(centreSame, "mix=0 keeps synth centre (measured-HRIR fill)");
     cond.setMix(0.5f);
     CHECK(std::abs(cond.mix() - 0.5f) < 1e-6, "mix getter");
     cond.setMix(1.0f);

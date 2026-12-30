@@ -6,11 +6,11 @@
 // already wide; a narrow/direct mix has nothing to route. Real
 // binaural renderers (e.g. Atmos for headphones) therefore also
 // render a room around the listener. This stage synthesises that
-// room from the program itself: the mono sum of the fronts excites
+// room from the program itself: each front (25% crossfeed) excites
 // a Freeverb-style network (8 damped feedback combs + series
 // allpasses, Schroeder/Freeverb topology), band-limited to
 // 250 Hz-5 kHz so it can never muddy bass or brighten the fronts,
-// and taps feed only the rear and height speakers. The front bed
+// and taps feed only the side/rear/height speakers. The front bed
 // is untouched, so tonal identity and loudness parity are
 // preserved by construction; the ambience simply makes the space
 // bigger, including during direct passages.
@@ -78,42 +78,54 @@ class GeneratedRoomAmbience {
     combIdx_.fill(0);
     combLp_.fill(0.0f);
     apIdx_.fill(0);
-    hpState_ = BiquadState{};
-    lpState_ = BiquadState{};
+    hpState_.fill(BiquadState{});
+    lpState_.fill(BiquadState{});
   }
 
-  // Adds ambience taps into the rear/height buffers of
-  // `speakerOutputs`, excited by the mono sum of FL+FR.
+  // Adds ambience taps into the side/rear/height buffers of
+  // `speakerOutputs`, excited separately by FL and FR.
   // All 12 pointers must be valid for `frames` samples.
   void process(float* const* speakerOutputs, int frames) noexcept {
     if (!prepared_ || speakerOutputs == nullptr || frames <= 0) return;
     float* const fl = speakerOutputs[kSpeakerFL];
     float* const fr = speakerOutputs[kSpeakerFR];
+    float* const sl = speakerOutputs[kSpeakerSL];
+    float* const sr = speakerOutputs[kSpeakerSR];
     float* const rl = speakerOutputs[kSpeakerRL];
     float* const rr = speakerOutputs[kSpeakerRR];
     float* const tfl = speakerOutputs[kSpeakerTFL];
     float* const tfr = speakerOutputs[kSpeakerTFR];
     float* const trl = speakerOutputs[kSpeakerTRL];
     float* const trr = speakerOutputs[kSpeakerTRR];
-    if (!fl || !fr || !rl || !rr || !tfl || !tfr || !trl || !trr) return;
+    if (!fl || !fr || !sl || !sr || !rl || !rr || !tfl || !tfr || !trl ||
+        !trr)
+      return;
 
     const float wet = mix_.load(std::memory_order_relaxed) * kMasterWet;
-    BiquadState hpS = hpState_;
-    BiquadState lpS = lpState_;
+    std::array<BiquadState, 2> hpS = hpState_;
+    std::array<BiquadState, 2> lpS = lpState_;
     for (int i = 0; i < frames; ++i) {
-      float s = (fl[i] + fr[i]) * 0.5f;
-      s = biquadStep(hpCoeff_, hpS, s);
-      s = biquadStep(lpCoeff_, lpS, s);
-      s *= kInputGain;
+      // Stereo excitation (25% crossfeed): a centred source drives
+      // both halves equally; a wide source decorrelates the room.
+      float excL = fl[i] * 0.75f + fr[i] * 0.25f;
+      float excR = fr[i] * 0.75f + fl[i] * 0.25f;
+      excL = biquadStep(hpCoeff_, hpS[0], excL);
+      excL = biquadStep(lpCoeff_, lpS[0], excL);
+      excL *= kInputGain;
+      excR = biquadStep(hpCoeff_, hpS[1], excR);
+      excR = biquadStep(lpCoeff_, lpS[1], excR);
+      excR *= kInputGain;
 
       float sumL = 0.0f, sumR = 0.0f;
-      for (int c = 0; c < 4; ++c) sumL += combStep(c, s);
-      for (int c = 4; c < 8; ++c) sumR += combStep(c, s);
+      for (int c = 0; c < 4; ++c) sumL += combStep(c, excL);
+      for (int c = 4; c < 8; ++c) sumR += combStep(c, excR);
       const float apL1 = allpassStep(0, sumL);
       const float apL2 = allpassStep(1, apL1);
       const float apR1 = allpassStep(2, sumR);
       const float apR2 = allpassStep(3, apR1);
 
+      sl[i] += apL1 * (0.22f * wet);
+      sr[i] += apR1 * (0.22f * wet);
       rl[i] += apL1 * (0.55f * wet);
       rr[i] += apR1 * (0.55f * wet);
       tfl[i] += apL2 * (0.44f * wet);
@@ -131,7 +143,7 @@ class GeneratedRoomAmbience {
   static constexpr float kFeedback = 0.58f;   // comb feedback (< 1: stable)
   static constexpr float kDampCoeff = 0.25f;  // in-loop LP tracking rate
   static constexpr float kInputGain = 0.24f;
-  static constexpr float kMasterWet = 0.55f;
+  static constexpr float kMasterWet = 0.80f;
 
   struct Biquad {
     float b0 = 1.0f, b1 = 0.0f, b2 = 0.0f, a1 = 0.0f, a2 = 0.0f;
@@ -217,8 +229,8 @@ class GeneratedRoomAmbience {
   std::array<int, kAllpassCount> apIdx_{};
   Biquad hpCoeff_{};
   Biquad lpCoeff_{};
-  BiquadState hpState_{};
-  BiquadState lpState_{};
+  std::array<BiquadState, 2> hpState_{};
+  std::array<BiquadState, 2> lpState_{};
   std::atomic<float> mix_{1.0f};
   int sampleRate_ = 0;
   bool prepared_ = false;

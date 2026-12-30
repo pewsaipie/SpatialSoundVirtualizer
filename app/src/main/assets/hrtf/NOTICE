@@ -1,0 +1,9 @@
+HRTF impulse responses in this directory are derived from the
+SADIE II Database (University of York Audio Lab; Armstrong,
+Thresh & Kearney), subject D2 (KEMAR mannequin), 48 kHz.
+
+Licensed under the Apache License, Version 2.0. Dataset DOI:
+10.5281/zenodo.10886409 (paper DOI: 10.3390/app8112029).
+Derivation: per-speaker energy calibration plus a smooth
+centred-sum flattening EQ on FL/FR/C — see
+scripts/extract-measured-hrir.py in the repository.

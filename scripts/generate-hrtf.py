@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Generate the 11 bundled placeholder HRTF impulse responses (v3).
+"""Generate the 11 bundled SYNTHETIC placeholder HRTFs (v3, legacy).
+
+WARNING: the shipped assets are MEASURED SADIE II HRIRs produced by
+scripts/extract-measured-hrir.py. Running this script overwrites
+them with the v3 synthetic set — retained only as a fallback /
+reference for the energy-staging targets used by the extractor.
 
 Writes stereo 16-bit WAVs (512 frames @ 48 kHz) into
 ``app/src/main/assets/hrtf/``, one per non-LFE virtual speaker of the
@@ -21,8 +26,8 @@ on the ipsilateral ear, audibly darkening the original recording):
   - Every ear is renormalised to an exact intended DC gain, and a short
     cosine tail fade guarantees the 512-tap truncation is silent.
 
-Still *synthetic*, not measurements — drop in measured MIT KEMAR /
-SADIE II impulse responses with the same filenames to upgrade.
+These were the shipped placeholders until v9 replaced them with
+measured SADIE II HRIRs (see extract-measured-hrir.py).
 Deterministic: re-running reproduces bit-identical files.
 """
 import math

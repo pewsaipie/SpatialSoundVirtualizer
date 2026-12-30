@@ -22,10 +22,11 @@
 //     stop combing against each other, short enough that transients
 //     are not smeared into hash. (The v4 delays of 4-7 ms washed
 //     dense material audibly even at the same gains.)
-//   - A mix factor (setMix): scales every derived channel — and, for
-//     stereo-derived layouts, the synthesised centre — toward 0.
-//     At 0 the output is the front bed alone (through the near-flat
-//     front HRIRs), i.e. a transparent A/B against the dry file.
+//   - A mix factor (setMix): scales every derived surround/height
+//     channel toward 0. The synthesised stereo centre is NOT gated
+//     (v9): with measured HRIRs it carries the FL+FR summation fill,
+//     so mix=0 keeps a tonally flat front+centre bed while all
+//     surround layers drop out.
 //     Filter states keep tracking the input while muted, so
 //     re-enabling is click-free.
 //
@@ -119,15 +120,12 @@ class SurroundConditioner {
         conditionRear(kSpeakerRL, speakerBuffers, frames);
         conditionRear(kSpeakerRR, speakerBuffers, frames);
         conditionHeights(speakerBuffers, frames);
-        // The synthesised centre is derived ambience too: muting it
-        // with the surround mix makes mix=0 a clean fronts-only A/B.
-        {
-          const float m = mix_.load(std::memory_order_relaxed);
-          float* cbuf = speakerBuffers[kSpeakerC];
-          if (cbuf != nullptr && m != 1.0f) {
-            for (int i = 0; i < frames; ++i) cbuf[i] *= m;
-          }
-        }
+        // The synthesised centre is intentionally NOT mix-gated:
+        // with measured HRIRs the FL+FR ear sum dips ~9 dB near
+        // 1.3 kHz without the centre fill, so mix=0 (surround
+        // layers off) would sound hollow rather than transparent.
+        // The toggle still removes every derived surround/height
+        // channel (and the room layer, gated separately).
         break;
     }
   }

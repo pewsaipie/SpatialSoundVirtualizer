@@ -91,7 +91,7 @@ namespace {
 // not by broadband squash. (No user volume control by design:
 // demanding more gain only drove limiting harder, which read as
 // grain at high volume.)
-constexpr float kMasterGain = 0.48f;
+constexpr float kMasterGain = 0.52f;
 }  // namespace
 
 SpatialEngine::SpatialEngine() = default;
