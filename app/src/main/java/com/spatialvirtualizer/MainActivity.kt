@@ -218,14 +218,16 @@ class MainActivity : ComponentActivity() {
 
         val volumeBar = SeekBar(this).apply {
             max = 100
-            progress = 67 // ~1.0x of the 0..1.5 gain range
+            // Engine default trim is 0.25 (11-speaker summation runs
+            // ~+10..16 dB hot); slider maps 0..1.0 onto that gain.
+            progress = 25
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onStartTrackingTouch(seekBar: SeekBar) {}
                 override fun onProgressChanged(
                     seekBar: SeekBar, progress: Int, fromUser: Boolean
                 ) {
                     if (fromUser && engineReady) {
-                        NativeBridge.nativeSetGain(progress / 100f * 1.5f)
+                        NativeBridge.nativeSetGain(progress / 100f)
                     }
                 }
 

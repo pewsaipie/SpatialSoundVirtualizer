@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "HrtfBank.h"
+#include "Resampler.h"
 #include "RingBuffer.h"
 #include "SpeakerLayout.h"
 
@@ -65,14 +66,17 @@ class SpatialEngine : public oboe::AudioStreamCallback {
   // thread; the audio callback resets its staging + convolver tails.
   void seekToFrame(std::int64_t frame);
 
-  void setGain(float gain);  // clamped to [0, 2]
+  void setGain(float gain);  // clamped to [0, 1]
 
   std::int64_t positionFrames() const {
     return positionFrames_.load(std::memory_order_relaxed);
   }
   std::int64_t durationFrames() const { return durationFrames_; }
   int channels() const { return channels_; }
-  int sampleRate() const { return sampleRate_; }
+  // Stream-rate domain: position/duration/sampleRate are all in
+  // device-native stream frames so the UI converts consistently.
+  int sampleRate() const { return streamRate_; }
+  int fileSampleRate() const { return fileSampleRate_; }
   const char* layoutName() const { return layoutLabel(layout_); }
   bool isPlaying() const { return playing_.load(std::memory_order_relaxed); }
   bool isFinished() const { return finished_.load(std::memory_order_relaxed); }
@@ -123,11 +127,14 @@ class SpatialEngine : public oboe::AudioStreamCallback {
   std::FILE* file_ = nullptr;
   drflac* flac_ = nullptr;
   int channels_ = 0;
-  int sampleRate_ = 0;
-  std::int64_t durationFrames_ = 0;
+  int fileSampleRate_ = 0;  // FLAC stream rate
+  int streamRate_ = 0;      // device-native Oboe stream rate
+  std::int64_t fileDurationFrames_ = 0;  // file-rate frames
+  std::int64_t durationFrames_ = 0;      // stream-rate frames (UI domain)
   InputLayout layout_ = InputLayout::Mono;
 
   SpscRingBuffer ring_;
+  Resampler resampler_;  // decode thread only (prepared in loadFile)
   std::thread decodeThread_;
   std::shared_ptr<oboe::AudioStream> stream_;
 
@@ -136,7 +143,10 @@ class SpatialEngine : public oboe::AudioStreamCallback {
   std::atomic<bool> playing_{false};
   std::atomic<bool> finished_{false};
   std::atomic<std::int64_t> positionFrames_{0};
-  std::atomic<float> gain_{1.0f};
+  // Default trim 0.25: the 11-speaker coherent summation measures
+  // roughly +10..16 dB before limiting, so unity loudness sits well
+  // below a UI gain of 1.0. The callback soft-limiter bounds peaks.
+  std::atomic<float> gain_{0.25f};
   // Seek handshake: control thread sets pendingSeek_ + resetRequested_;
   // the decode thread executes the dr_flac seek, the audio callback
   // resets convolver/staging state when it next runs.

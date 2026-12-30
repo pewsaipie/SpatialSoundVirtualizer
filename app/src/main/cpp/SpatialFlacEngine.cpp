@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <android/log.h>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <unistd.h>
 #include <utility>
@@ -78,6 +79,19 @@ bool loadAssetWav(AAssetManager* manager, const char* path, RawIrData* out) {
   return true;
 }
 
+}  // namespace
+
+namespace {
+// Soft-knee limiter: linear below 0.8, asymptotic to 1.0 above it.
+// Bounds the coherent-summation peaks of the 11-speaker mix so the
+// float output never hard-clips at the device. Audio-thread safe:
+// one branch, plus tanhf only on samples above the knee.
+inline float softLimit(float x) noexcept {
+  const float ax = std::fabs(x);
+  if (ax <= 0.8f) return x;
+  const float y = 0.8f + 0.2f * std::tanh((ax - 0.8f) * 5.0f);
+  return x < 0.0f ? -y : y;
+}
 }  // namespace
 
 SpatialEngine::SpatialEngine() = default;
@@ -189,11 +203,11 @@ bool SpatialEngine::loadFile(int fd) {
   }
 
   channels_ = static_cast<int>(flac_->channels);
-  sampleRate_ = static_cast<int>(flac_->sampleRate);
-  durationFrames_ = static_cast<std::int64_t>(flac_->totalPCMFrameCount);
+  fileSampleRate_ = static_cast<int>(flac_->sampleRate);
+  fileDurationFrames_ = static_cast<std::int64_t>(flac_->totalPCMFrameCount);
   layout_ = detectLayout(channels_);
-  if (sampleRate_ <= 0 || channels_ < 1) {
-    LOGE("FLAC header invalid: %d ch @ %d Hz", channels_, sampleRate_);
+  if (fileSampleRate_ <= 0 || channels_ < 1) {
+    LOGE("FLAC header invalid: %d ch @ %d Hz", channels_, fileSampleRate_);
     closeCurrentFile();
     return false;
   }
@@ -203,7 +217,23 @@ bool SpatialEngine::loadFile(int fd) {
     closeCurrentFile();
     return false;
   }
-  if (!applyImpulseResponses(sampleRate_)) {
+
+  // Open the stream at the device-native rate first: the convolver and
+  // resampler are prepared for the rate audio actually leaves at.
+  if (!openStream()) {
+    closeCurrentFile();
+    return false;
+  }
+  if (fileDurationFrames_ > 0 && fileSampleRate_ > 0 && streamRate_ > 0) {
+    durationFrames_ =
+        fileDurationFrames_ * streamRate_ / fileSampleRate_;  // stream domain
+  }
+  if (!resampler_.prepare(fileSampleRate_, streamRate_, channels_)) {
+    LOGE("resampler prepare failed (%d -> %d Hz)", fileSampleRate_, streamRate_);
+    closeCurrentFile();
+    return false;
+  }
+  if (!applyImpulseResponses(streamRate_)) {
     closeCurrentFile();
     return false;
   }
@@ -230,14 +260,9 @@ bool SpatialEngine::loadFile(int fd) {
   eofFlushBlocks_ = 0;
   positionFrames_.store(0, std::memory_order_relaxed);
 
-  if (!openStream()) {
-    closeCurrentFile();
-    return false;
-  }
-
-  LOGI("opened FLAC: %d ch @ %d Hz, layout %s, frames %lld", channels_,
-       sampleRate_, layoutLabel(layout_),
-       static_cast<long long>(durationFrames_));
+  LOGI("opened FLAC: %d ch @ %d Hz -> stream %d Hz, layout %s, frames %lld",
+       channels_, fileSampleRate_, streamRate_, layoutLabel(layout_),
+       static_cast<long long>(fileDurationFrames_));
   stopDecode_.store(false, std::memory_order_relaxed);
   decodeEof_.store(false, std::memory_order_relaxed);
   decodeThread_ = std::thread(&SpatialEngine::decodeLoop, this);
@@ -282,19 +307,28 @@ void SpatialEngine::stop() {
 
 void SpatialEngine::seekToFrame(std::int64_t frame) {
   if (flac_ == nullptr) return;
+  // `frame` arrives in stream-rate frames (UI domain); the decode
+  // thread seeks dr_flac in file-rate frames, so convert here.
   frame = std::max<std::int64_t>(0, frame);
   if (durationFrames_ > 0) {
     frame = std::min(frame, durationFrames_);
   }
+  std::int64_t fileFrame = frame;
+  if (fileSampleRate_ > 0 && streamRate_ > 0) {
+    fileFrame = frame * fileSampleRate_ / streamRate_;
+  }
+  if (fileDurationFrames_ > 0) {
+    fileFrame = std::min(fileFrame, fileDurationFrames_);
+  }
   seekBaseFrame_.store(frame, std::memory_order_relaxed);
-  pendingSeek_.store(frame, std::memory_order_release);
+  pendingSeek_.store(fileFrame, std::memory_order_release);
   resetRequested_.store(true, std::memory_order_release);
   finished_.store(false, std::memory_order_relaxed);
   positionFrames_.store(frame, std::memory_order_relaxed);
 }
 
 void SpatialEngine::setGain(float gain) {
-  gain_.store(std::clamp(gain, 0.0f, 2.0f), std::memory_order_relaxed);
+  gain_.store(std::clamp(gain, 0.0f, 1.0f), std::memory_order_relaxed);
 }
 
 void SpatialEngine::release() { closeCurrentFile(); }
@@ -311,7 +345,10 @@ bool SpatialEngine::openStream() {
   builder.setSharingMode(oboe::SharingMode::Exclusive);
   builder.setFormat(oboe::AudioFormat::Float);
   builder.setChannelCount(2);
-  builder.setSampleRate(sampleRate_);
+  // No setSampleRate(): open at the device-native rate and resample
+  // the file to it on the decode thread. Forcing the file rate on
+  // exclusive/direct paths can play at the wrong speed when the
+  // hardware rate differs.
   builder.setFramesPerDataCallback(HrtfBank::kBlockSize);
   builder.setCallback(this);
   const oboe::Result result = builder.openStream(stream_);
@@ -321,6 +358,8 @@ bool SpatialEngine::openStream() {
     stream_.reset();
     return false;
   }
+  streamRate_ = stream_->getSampleRate();
+  if (streamRate_ <= 0) streamRate_ = fileSampleRate_;
   LOGI("Oboe stream: %d Hz, framesPerBurst %d",
        stream_->getSampleRate(), stream_->getFramesPerBurst());
   return true;
@@ -356,8 +395,11 @@ void SpatialEngine::closeCurrentFile() {
   resetRequested_.store(false, std::memory_order_relaxed);
   positionFrames_.store(0, std::memory_order_relaxed);
   channels_ = 0;
-  sampleRate_ = 0;
+  fileSampleRate_ = 0;
+  streamRate_ = 0;
+  fileDurationFrames_ = 0;
   durationFrames_ = 0;
+  resampler_.reset();
 }
 
 // ---------------------------------------------------------------------------
@@ -366,8 +408,32 @@ void SpatialEngine::closeCurrentFile() {
 
 void SpatialEngine::decodeLoop() {
   const int ch = std::max(1, channels_);
+  const int inRate = std::max(1, fileSampleRate_);
+  const int outRate = std::max(1, streamRate_);
+  const double ratio = static_cast<double>(outRate) / inRate;
+  // One input chunk of output, plus slack for the resampler tail at EOF.
+  const int outCapFrames =
+      static_cast<int>(std::ceil(kDecodeChunkFrames * std::max(ratio, 1.0))) + 4096;
   std::vector<float> chunk(kDecodeChunkFrames *
                            static_cast<std::size_t>(ch));
+  std::vector<float> resampled(static_cast<std::size_t>(outCapFrames) * ch);
+
+  auto writeFully = [&](const float* src, int frames) {
+    int written = 0;
+    while (written < frames &&
+           !stopDecode_.load(std::memory_order_relaxed)) {
+      if (pendingSeek_.load(std::memory_order_relaxed) >= 0) {
+        break;  // drop the rest; seek handled at the top of the loop
+      }
+      const std::size_t w =
+          ring_.write(src + static_cast<std::size_t>(written) * ch,
+                      static_cast<std::size_t>(frames - written));
+      written += static_cast<int>(w);
+      if (w == 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+    }
+  };
 
   while (!stopDecode_.load(std::memory_order_relaxed)) {
     const std::int64_t seek =
@@ -375,6 +441,7 @@ void SpatialEngine::decodeLoop() {
     if (seek >= 0) {
       drflac_seek_to_pcm_frame(flac_, static_cast<drflac_uint64>(seek));
       ring_.drainAll();
+      resampler_.reset();  // discard pre-seek samples/history
       decodeEof_.store(false, std::memory_order_relaxed);
       finished_.store(false, std::memory_order_relaxed);
     }
@@ -382,8 +449,14 @@ void SpatialEngine::decodeLoop() {
     const drflac_uint64 got = drflac_read_pcm_frames_f32(
         flac_, kDecodeChunkFrames, chunk.data());
     if (got == 0) {
-      // EOF (or transient read error): park until a seek or stop so the
-      // transport can revive the stream without reopening the file.
+      // Flush the resampler tail so the last file samples reach the
+      // ring, then park until a seek or stop so the transport can
+      // revive the stream without reopening the file.
+      int produced = 0;
+      while ((produced = resampler_.flush(resampled.data(), outCapFrames)) > 0) {
+        writeFully(resampled.data(), produced);
+        if (stopDecode_.load(std::memory_order_relaxed)) break;
+      }
       decodeEof_.store(true, std::memory_order_relaxed);
       while (!stopDecode_.load(std::memory_order_relaxed) &&
              pendingSeek_.load(std::memory_order_relaxed) < 0) {
@@ -392,19 +465,11 @@ void SpatialEngine::decodeLoop() {
       continue;
     }
 
-    std::size_t written = 0;
-    while (written < got &&
-           !stopDecode_.load(std::memory_order_relaxed)) {
-      if (pendingSeek_.load(std::memory_order_relaxed) >= 0) {
-        break;  // drop the rest of this chunk; seek handled above
-      }
-      const std::size_t w =
-          ring_.write(chunk.data() + written * static_cast<std::size_t>(ch),
-                      static_cast<std::size_t>(got) - written);
-      written += w;
-      if (w == 0) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-      }
+    // Resample file-rate -> stream-rate, then hand off to the ring.
+    const int produced = resampler_.process(
+        chunk.data(), static_cast<int>(got), resampled.data(), outCapFrames);
+    if (produced > 0) {
+      writeFully(resampled.data(), produced);
     }
   }
 }
@@ -476,10 +541,10 @@ oboe::DataCallbackResult SpatialEngine::onAudioReady(
     const int32_t can = std::min<int32_t>(
         HrtfBank::kBlockSize - stagingPos_, numFrames - done);
     for (int32_t i = 0; i < can; ++i) {
-      out[(done + i) * 2] = stagingLeft_[static_cast<std::size_t>(
-          stagingPos_ + i)] * gain;
-      out[(done + i) * 2 + 1] = stagingRight_[static_cast<std::size_t>(
-          stagingPos_ + i)] * gain;
+      out[(done + i) * 2] = softLimit(stagingLeft_[static_cast<std::size_t>(
+          stagingPos_ + i)] * gain);
+      out[(done + i) * 2 + 1] = softLimit(stagingRight_[static_cast<std::size_t>(
+          stagingPos_ + i)] * gain);
     }
     stagingPos_ += can;
     done += can;
