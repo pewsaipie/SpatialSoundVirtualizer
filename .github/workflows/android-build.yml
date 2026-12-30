@@ -13,7 +13,7 @@ on:
 # Temporary: contents:write lets the debug steps below commit the build
 # log / APK back to the branch (the agent sandbox cannot reach the
 # Actions log/artifact storage hosts). Revert to contents:read and
-# delete the two "Publish" steps once the APK is delivered.
+# delete the "Publish"/"List outputs" steps once the APK is delivered.
 permissions:
   contents: write
 
@@ -46,18 +46,12 @@ jobs:
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" "ndk;27.0.12077973"
 
       - name: Assemble debug APK
-        run: gradle --no-daemon assembleDebug 2>&1 | tee ci-build.log
-
-      # TEMPORARY debug/delivery steps (remove after APK delivery).
-      - name: Publish build log to branch (temporary debug)
-        if: failure() && github.ref_type == 'branch'
+        # pipefail is set explicitly so a Gradle failure is not masked by tee.
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "418982389+github-actions[bot]@users.noreply.github.com"
-          git add ci-build.log
-          git commit -m "ci: publish Android build log [skip ci]" || true
-          git push origin HEAD:refs/heads/${{ github.ref_name }}
+          set -o pipefail
+          gradle --no-daemon assembleDebug 2>&1 | tee ci-build.log
 
+      # TEMPORARY delivery step (remove after APK delivery).
       - name: Publish APK to branch (temporary delivery)
         if: success() && github.event_name == 'workflow_dispatch' && github.ref_type == 'branch'
         run: |
@@ -69,6 +63,16 @@ jobs:
           git commit -m "ci: publish debug APK [skip ci]" || true
           git push origin HEAD:refs/heads/${{ github.ref_name }}
 
+      # TEMPORARY diagnostics (remove after APK delivery).
+      - name: List build outputs (diagnostics)
+        if: always()
+        run: |
+          {
+            echo "===== APK output tree ====="
+            find app/build/outputs -type f -exec ls -lh {} \; 2>&1 || true
+            echo "===== end outputs ====="
+          } >> ci-build.log
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
@@ -76,3 +80,14 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
+
+      # TEMPORARY debug step (remove after APK delivery). Runs after the
+      # upload step so failures there are captured too.
+      - name: Publish build log to branch (temporary debug)
+        if: failure() && github.ref_type == 'branch'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "418982389+github-actions[bot]@users.noreply.github.com"
+          git add ci-build.log
+          git commit -m "ci: publish Android build log [skip ci]" || true
+          git push origin HEAD:refs/heads/${{ github.ref_name }}
