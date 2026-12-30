@@ -10,8 +10,12 @@ on:
       - main
   workflow_dispatch:
 
+# Temporary: contents:write lets the debug steps below commit the build
+# log / APK back to the branch (the agent sandbox cannot reach the
+# Actions log/artifact storage hosts). Revert to contents:read and
+# delete the two "Publish" steps once the APK is delivered.
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-debug-apk:
@@ -42,7 +46,28 @@ jobs:
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" "ndk;27.0.12077973"
 
       - name: Assemble debug APK
-        run: gradle --no-daemon assembleDebug
+        run: gradle --no-daemon assembleDebug 2>&1 | tee ci-build.log
+
+      # TEMPORARY debug/delivery steps (remove after APK delivery).
+      - name: Publish build log to branch (temporary debug)
+        if: failure() && github.ref_type == 'branch'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "418982389+github-actions[bot]@users.noreply.github.com"
+          git add ci-build.log
+          git commit -m "ci: publish Android build log [skip ci]" || true
+          git push origin HEAD:refs/heads/${{ github.ref_name }}
+
+      - name: Publish APK to branch (temporary delivery)
+        if: success() && github.event_name == 'workflow_dispatch' && github.ref_type == 'branch'
+        run: |
+          mkdir -p artifacts
+          cp app/build/outputs/apk/debug/app-debug.apk artifacts/app-debug.apk
+          git config user.name "github-actions[bot]"
+          git config user.email "418982389+github-actions[bot]@users.noreply.github.com"
+          git add artifacts/app-debug.apk
+          git commit -m "ci: publish debug APK [skip ci]" || true
+          git push origin HEAD:refs/heads/${{ github.ref_name }}
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

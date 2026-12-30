@@ -7,6 +7,7 @@
 #include "dr_wav.h"
 
 #include <jni.h>
+#include <android/asset_manager_jni.h>  // AAssetManager_fromJava()
 
 #include <algorithm>
 #include <android/log.h>
