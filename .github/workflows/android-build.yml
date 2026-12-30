@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write  # TEMPORARY: publish APK to branch (sandbox cannot fetch Actions artifacts); revert after delivery
+  contents: read
 
 jobs:
   build-debug-apk:
@@ -43,18 +43,6 @@ jobs:
 
       - name: Assemble debug APK
         run: gradle --no-daemon assembleDebug
-
-      # TEMPORARY delivery step (remove after APK delivery).
-      - name: Publish APK to branch (temporary delivery)
-        run: |
-          set -euo pipefail
-          mkdir -p artifacts
-          cp app/build/outputs/apk/debug/app-debug.apk artifacts/app-debug.apk
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add -f artifacts/app-debug.apk
-          git commit -m "ci: publish debug APK [skip ci]"
-          git push origin "HEAD:refs/heads/${GITHUB_REF_NAME}"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
