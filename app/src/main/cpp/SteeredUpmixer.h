@@ -132,8 +132,8 @@ class SteeredUpmixer {
             (sumE > 1e-12f) ? 1.0f - std::fabs(eL_[band] - eR_[band]) / sumE
                             : 0.0f;
         const float diffuse = (1.0f - std::fabs(rho)) * balance;
-        float steer = 0.30f + 0.85f * diffuse;
-        if (steer > 1.15f) steer = 1.15f;
+        float steer = 0.45f + 0.85f * diffuse;
+        if (steer > 1.30f) steer = 1.30f;
 
         const float mid = (bl + br) * 0.5f;
         const float side = (bl - br) * 0.5f;
@@ -204,12 +204,12 @@ class SteeredUpmixer {
   // Per-band derived gains (bands: <300 Hz, 300-1200, 1200-4000,
   // >4 kHz), multiplied by the diffuseness steer (0.30 direct ..
   // 1.15 fully diffuse). These are final effective gains.
-  static constexpr float kSideGain[4] = {0.12f, 0.75f, 1.10f, 0.90f};
-  static constexpr float kRearGain[4] = {0.05f, 0.55f, 0.80f, 0.55f};
-  static constexpr float kTopFMidGain[4] = {0.00f, 0.08f, 0.24f, 0.20f};
-  static constexpr float kTopFSideGain[4] = {0.00f, 0.14f, 0.30f, 0.28f};
-  static constexpr float kTopRMidGain[4] = {0.00f, 0.05f, 0.16f, 0.13f};
-  static constexpr float kTopRSideGain[4] = {0.00f, 0.10f, 0.22f, 0.20f};
+  static constexpr float kSideGain[4] = {0.15f, 0.90f, 1.30f, 1.05f};
+  static constexpr float kRearGain[4] = {0.06f, 0.70f, 1.00f, 0.70f};
+  static constexpr float kTopFMidGain[4] = {0.00f, 0.10f, 0.30f, 0.25f};
+  static constexpr float kTopFSideGain[4] = {0.00f, 0.18f, 0.38f, 0.34f};
+  static constexpr float kTopRMidGain[4] = {0.00f, 0.06f, 0.20f, 0.16f};
+  static constexpr float kTopRSideGain[4] = {0.00f, 0.13f, 0.28f, 0.24f};
 
   std::array<Biquad, 3> lpCoeff_{};
   std::array<std::array<BiquadState, 3>, 2> lpState_{};

@@ -28,6 +28,7 @@
 #include "HrtfBank.h"
 #include "Resampler.h"
 #include "PeakLimiter.h"
+#include "GeneratedRoomAmbience.h"
 #include "SteeredUpmixer.h"
 #include "SurroundConditioner.h"
 #include "RingBuffer.h"
@@ -71,7 +72,9 @@ class SpatialEngine : public oboe::AudioStreamCallback {
   // front HRIRs — a transparent A/B against the dry file.
   void setSurroundEnabled(bool enabled) {
     conditioner_.setMix(enabled ? 1.0f : 0.0f);
+    ambience_.setMix(enabled ? 1.0f : 0.0f);
   }
+  bool surroundEnabled() const { return conditioner_.mix() > 0.5f; }
 
   // Control thread. The seek is executed asynchronously by the decode
   // thread; the audio callback resets its staging + convolver tails.
@@ -140,6 +143,7 @@ class SpatialEngine : public oboe::AudioStreamCallback {
   SurroundConditioner conditioner_;  // derived-channel decorrelation
   PeakLimiter limiter_;            // look-ahead bus limiter (post-trim)
   SteeredUpmixer steeredUpmix_;    // diffuseness-steered stereo upmix
+  GeneratedRoomAmbience ambience_;  // generated room reflections
   std::array<RawIr, HrtfBank::kSpeakers> rawIrs_;
   bool hrtfLoaded_ = false;
 

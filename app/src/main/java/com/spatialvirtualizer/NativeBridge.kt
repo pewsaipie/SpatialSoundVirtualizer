@@ -59,6 +59,9 @@ object NativeBridge {
      */
     external fun nativeSetSurroundEnabled(enabled: Boolean)
 
+    /** Reads the native surround state back (toggle verification). */
+    external fun nativeGetSurroundEnabled(): Boolean
+
     /** Stops playback, joins the decode thread and frees the engine. */
     external fun nativeRelease()
 }

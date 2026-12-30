@@ -6,6 +6,7 @@
 #include "Resampler.h"
 #include "PeakLimiter.h"
 #include "RingBuffer.h"
+#include "GeneratedRoomAmbience.h"
 #include "SteeredUpmixer.h"
 #include "SurroundConditioner.h"
 #include "SpeakerLayout.h"
@@ -712,6 +713,123 @@ static void testSteeredUpmix() {
   }
 }
 
+
+// ---------------------------------------------------------------------------
+// 11. Generated room ambience: silent in -> silent out, impulse tail
+//     decays but rings, mix=0 gates exactly, stable under loud noise
+// ---------------------------------------------------------------------------
+static void testAmbience() {
+  GeneratedRoomAmbience amb;
+  CHECK(amb.prepare(48000), "ambience prepare");
+  float bufs[kSpeakerCount][512] = {};
+  float* ptrs[kSpeakerCount];
+  for (int i = 0; i < kSpeakerCount; ++i) ptrs[i] = bufs[i];
+  const int tapIdx[6] = {kSpeakerRL, kSpeakerRR, kSpeakerTFL,
+                         kSpeakerTFR, kSpeakerTRL, kSpeakerTRR};
+  auto zeroTaps = [&]() {
+    for (int t = 0; t < 6; ++t)
+      for (int i = 0; i < 512; ++i) bufs[tapIdx[t]][i] = 0.0f;
+  };
+
+  {
+    amb.reset();
+    bool zero = true;
+    for (int b = 0; b < 10; ++b) {
+      zeroTaps();
+      amb.process(ptrs, 512);
+      for (int t = 0; t < 6; ++t)
+        for (int i = 0; i < 512; ++i) zero &= (bufs[tapIdx[t]][i] == 0.0f);
+    }
+    CHECK(zero, "ambience silent in -> silent out");
+  }
+
+  {
+    amb.reset();
+    amb.setMix(1.0f);
+    double blockE[24] = {};
+    double peak = 0;
+    for (int b = 0; b < 24; ++b) {
+      for (int i = 0; i < 512; ++i) {
+        float v = (b == 0 && i == 0) ? 1.0f : 0.0f;
+        bufs[kSpeakerFL][i] = v;
+        bufs[kSpeakerFR][i] = v;
+      }
+      zeroTaps();
+      amb.process(ptrs, 512);
+      for (int t = 0; t < 6; ++t)
+        for (int i = 0; i < 512; ++i) {
+          double v = bufs[tapIdx[t]][i];
+          blockE[b] += v * v;
+          peak = std::max(peak, std::abs(v));
+        }
+    }
+    printf("ambience tail: E[2]=%.5f E[20]=%.7f peak=%.3f\n",
+           blockE[2], blockE[20], peak);
+    CHECK(blockE[2] > 0.0, "ambience tail present after impulse");
+    CHECK(blockE[20] > 0.0 && blockE[20] < blockE[2] * 0.5,
+          "ambience tail decays");
+    CHECK(peak < 2.0 && peak > 0.01, "ambience impulse response bounded");
+  }
+
+  {
+    amb.reset();
+    amb.setMix(0.0f);
+    std::mt19937 rng(4);
+    std::uniform_real_distribution<float> unif(-1.0f, 1.0f);
+    for (int i = 0; i < 512; ++i) {
+      bufs[kSpeakerFL][i] = unif(rng);
+      bufs[kSpeakerFR][i] = unif(rng);
+    }
+    zeroTaps();
+    amb.process(ptrs, 512);
+    bool zero = true;
+    for (int t = 0; t < 6; ++t)
+      for (int i = 0; i < 512; ++i) zero &= (bufs[tapIdx[t]][i] == 0.0f);
+    CHECK(zero, "ambience mix=0 gates exactly");
+    amb.setMix(1.0f);
+  }
+
+  {
+    amb.reset();
+    std::mt19937 rng(4);
+    std::uniform_real_distribution<float> unif(-1.0f, 1.0f);
+    double peak = 0;
+    bool finite = true;
+    for (int b = 0; b < 140; ++b) {
+      for (int i = 0; i < 512; ++i) {
+        bufs[kSpeakerFL][i] = unif(rng);
+        bufs[kSpeakerFR][i] = unif(rng);
+      }
+      zeroTaps();
+      amb.process(ptrs, 512);
+      for (int t = 0; t < 6; ++t)
+        for (int i = 0; i < 512; ++i) {
+          float v = bufs[tapIdx[t]][i];
+          finite &= std::isfinite(v);
+          peak = std::max(peak, (double)std::abs(v));
+        }
+    }
+    printf("ambience loud-noise peak = %.3f\n", peak);
+    CHECK(finite && peak < 5.0, "ambience stable under loud noise");
+  }
+
+  {
+    std::mt19937 rng(8);
+    std::uniform_real_distribution<float> unif(-0.7f, 0.7f);
+    for (int i = 0; i < 512; ++i) {
+      bufs[kSpeakerFL][i] = unif(rng);
+      bufs[kSpeakerFR][i] = unif(rng);
+    }
+    amb.reset(); zeroTaps(); amb.process(ptrs, 512);
+    float snap[512];
+    for (int i = 0; i < 512; ++i) snap[i] = bufs[kSpeakerRL][i];
+    amb.reset(); zeroTaps(); amb.process(ptrs, 512);
+    bool same = true;
+    for (int i = 0; i < 512; ++i) same &= (bufs[kSpeakerRL][i] == snap[i]);
+    CHECK(same, "ambience reset is deterministic");
+  }
+}
+
 int main() {
   testConvolution();
   testIrResampleAndLfe();
@@ -724,6 +842,7 @@ int main() {
   testConditioner();
   testPeakLimiter();
   testSteeredUpmix();
+  testAmbience();
   printf(failures ? "\n%d FAILURES\n" : "\nALL ENGINE CORE TESTS PASSED\n", failures);
   return failures ? 1 : 0;
 }

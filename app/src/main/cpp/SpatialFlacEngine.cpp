@@ -253,6 +253,7 @@ bool SpatialEngine::loadFile(int fd) {
   // Diffuseness-steered stereo upmix. If preparation fails the
   // engine falls back to the fixed upmix in SpeakerLayout.h.
   steeredUpmix_.prepare(streamRate_);
+  ambience_.prepare(streamRate_);
 
   // Planar speaker staging, allocated here (control thread) and only
   // touched by the audio callback afterwards.
@@ -496,6 +497,7 @@ bool SpatialEngine::processNextBlock() {
     conditioner_.reset();
     limiter_.reset();
     steeredUpmix_.reset();
+    ambience_.reset();
     stagingPos_ = HrtfBank::kBlockSize;
     eofFlushBlocks_ = 0;
     positionFrames_.store(seekBaseFrame_.load(std::memory_order_relaxed),
@@ -533,6 +535,7 @@ bool SpatialEngine::processNextBlock() {
                HrtfBank::kBlockSize, speakerPtrs_);
   }
   conditioner_.process(speakerPtrs_, layout_, HrtfBank::kBlockSize);
+  ambience_.process(speakerPtrs_, HrtfBank::kBlockSize);
   bank_.processBlock(hrtfInputs_, speakerPtrs_[kSpeakerLFE],
                      stagingLeft_.data(), stagingRight_.data());
   positionFrames_.fetch_add(HrtfBank::kBlockSize,
@@ -718,6 +721,15 @@ Java_com_spatialvirtualizer_NativeBridge_nativeSetSurroundEnabled(
   if (engine() != nullptr) {
     engine()->setSurroundEnabled(enabled == JNI_TRUE);
   }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_spatialvirtualizer_NativeBridge_nativeGetSurroundEnabled(
+    JNIEnv* env, jobject thiz) {
+  (void)env;
+  (void)thiz;
+  return (engine() != nullptr && engine()->surroundEnabled()) ? JNI_TRUE
+                                                             : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT void JNICALL

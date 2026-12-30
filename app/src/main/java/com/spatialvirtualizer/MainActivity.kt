@@ -207,8 +207,9 @@ class MainActivity : ComponentActivity() {
                 surroundOn = !surroundOn
                 text = if (surroundOn) "Surround: ON" else "Surround: OFF"
                 if (engineReady) NativeBridge.nativeSetSurroundEnabled(surroundOn)
+                val nativeOn = engineReady && NativeBridge.nativeGetSurroundEnabled()
                 setStatus(
-                    if (surroundOn) "Surround enhanced"
+                    if (nativeOn) "Surround enhanced"
                     else "Surround off — original stereo"
                 )
             }
