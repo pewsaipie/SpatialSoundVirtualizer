@@ -83,10 +83,11 @@ bool loadAssetWav(AAssetManager* manager, const char* path, RawIrData* out) {
 
 namespace {
 // Fixed master trim: 11-speaker coherent summation measures roughly
-// +10..16 dB, so 0.22 puts unity loudness below the limiter knee.
+// +10..13 dB after the v5 band shaping, so 0.26 puts unity
+// loudness comfortably below the limiter knee.
 // (No user volume control by design: demanding more gain only drove
 // the limiter harder, which read as grain at high volume.)
-constexpr float kMasterGain = 0.22f;
+constexpr float kMasterGain = 0.26f;
 
 // Soft-knee limiter: linear below 0.88, asymptotic to 1.0 above it.
 // Bounds the coherent-summation peaks of the 11-speaker mix so the
@@ -698,6 +699,16 @@ Java_com_spatialvirtualizer_NativeBridge_nativeGetXRunCount(JNIEnv* env,
   (void)env;
   (void)thiz;
   return engine() != nullptr ? static_cast<jint>(engine()->xRunCount()) : 0;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_spatialvirtualizer_NativeBridge_nativeSetSurroundEnabled(
+    JNIEnv* env, jobject thiz, jboolean enabled) {
+  (void)env;
+  (void)thiz;
+  if (engine() != nullptr) {
+    engine()->setSurroundEnabled(enabled == JNI_TRUE);
+  }
 }
 
 extern "C" JNIEXPORT void JNICALL

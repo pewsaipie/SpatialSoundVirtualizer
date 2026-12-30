@@ -63,6 +63,14 @@ class SpatialEngine : public oboe::AudioStreamCallback {
   void pause();
   void stop();  // pause + seek to 0
 
+  // Surround on/off (control thread): scales the derived
+  // ambience/height channels (and, for stereo inputs, the synthesised
+  // centre). Off leaves the front bed playing through the near-flat
+  // front HRIRs — a transparent A/B against the dry file.
+  void setSurroundEnabled(bool enabled) {
+    conditioner_.setMix(enabled ? 1.0f : 0.0f);
+  }
+
   // Control thread. The seek is executed asynchronously by the decode
   // thread; the audio callback resets its staging + convolver tails.
   void seekToFrame(std::int64_t frame);

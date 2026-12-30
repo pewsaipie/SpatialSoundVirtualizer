@@ -52,6 +52,13 @@ object NativeBridge {
     /** Oboe callback overruns (audible dropouts) on the current stream. */
     external fun nativeGetXRunCount(): Int
 
+    /**
+     * Enables/disables the synthesised surround/height layer. Off
+     * leaves the front bed untouched — a transparent A/B comparison
+     * against the dry file.
+     */
+    external fun nativeSetSurroundEnabled(enabled: Boolean)
+
     /** Stops playback, joins the decode thread and frees the engine. */
     external fun nativeRelease()
 }

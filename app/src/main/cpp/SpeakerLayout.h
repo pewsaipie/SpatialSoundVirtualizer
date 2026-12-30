@@ -146,10 +146,10 @@ inline void upmixBlock(InputLayout layout, const float* interleaved,
         sr[i] = f[5];
         rl[i] = f[6];
         rr[i] = f[7];
-        tfl[i] = (f[0] * 0.30f + f[2] * 0.15f) * kInvSqrt2;
-        tfr[i] = (f[1] * 0.30f + f[2] * 0.15f) * kInvSqrt2;
-        trl[i] = (f[6] * 0.25f + f[4] * 0.10f) * kInvSqrt2;
-        trr[i] = (f[7] * 0.25f + f[5] * 0.10f) * kInvSqrt2;
+        tfl[i] = (f[0] * 0.22f + f[2] * 0.10f) * kInvSqrt2;
+        tfr[i] = (f[1] * 0.22f + f[2] * 0.10f) * kInvSqrt2;
+        trl[i] = (f[6] * 0.22f + f[4] * 0.08f) * kInvSqrt2;
+        trr[i] = (f[7] * 0.22f + f[5] * 0.08f) * kInvSqrt2;
       }
       break;
     }

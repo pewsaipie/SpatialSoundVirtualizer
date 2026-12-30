@@ -316,12 +316,12 @@ static void testHeadroom() {
     bank.processBlock(hIn, ptrs[kSpeakerLFE], oL, oR);
     if (b >= 10) {  // settled
       for (int i = 0; i < 512; ++i) {
-        peakTrimmed = std::max(peakTrimmed, (double)std::abs(oL[i] * 0.22f));
-        peakTrimmed = std::max(peakTrimmed, (double)std::abs(oR[i] * 0.22f));
+        peakTrimmed = std::max(peakTrimmed, (double)std::abs(oL[i] * 0.26f));
+        peakTrimmed = std::max(peakTrimmed, (double)std::abs(oR[i] * 0.26f));
       }
     }
   }
-  printf("headroom: worst-case mono sine peak after 0.22 trim = %.3f\n", peakTrimmed);
+  printf("headroom: worst-case mono sine peak after 0.26 trim = %.3f\n", peakTrimmed);
   CHECK(peakTrimmed < 1.0, "default trim keeps worst-case sine below clipping");
 }
 
@@ -461,6 +461,71 @@ static void testConditioner() {
     bool same = true;
     for (int i = 0; i < 512; ++i) same &= (spk[kSpeakerFL][i] == ref[i]);
     CHECK(same, "discrete FL untouched in 7.1 layout");
+  }
+
+  {
+    // Mix = 0 must silence every derived channel (and the synthesised
+    // stereo centre) while leaving the fronts bit-untouched: that is
+    // the transparent A/B mode against the dry file.
+    cond.reset();
+    cond.setMix(0.0f);
+    std::mt19937 rng(11);
+    std::uniform_real_distribution<float> unif(-0.8f, 0.8f);
+    float flRef[512];
+    for (int i = 0; i < 512; ++i) {
+      flRef[i] = unif(rng);
+      spk[kSpeakerFL][i] = flRef[i];
+      spk[kSpeakerFR][i] = unif(rng);
+      spk[kSpeakerC][i] = unif(rng);
+      spk[kSpeakerSL][i] = unif(rng);
+      spk[kSpeakerSR][i] = unif(rng);
+      spk[kSpeakerRL][i] = unif(rng);
+      spk[kSpeakerRR][i] = unif(rng);
+      spk[kSpeakerTFL][i] = unif(rng);
+      spk[kSpeakerTRR][i] = unif(rng);
+    }
+    cond.process(ptrs, InputLayout::Stereo, 512);
+    bool frontsSame = true, derivedZero = true;
+    for (int i = 0; i < 512; ++i) {
+      frontsSame &= (spk[kSpeakerFL][i] == flRef[i]);
+      derivedZero &= (spk[kSpeakerC][i] == 0.0f && spk[kSpeakerSL][i] == 0.0f &&
+                      spk[kSpeakerSR][i] == 0.0f && spk[kSpeakerRL][i] == 0.0f &&
+                      spk[kSpeakerRR][i] == 0.0f && spk[kSpeakerTFL][i] == 0.0f &&
+                      spk[kSpeakerTRR][i] == 0.0f);
+    }
+    CHECK(frontsSame, "mix=0 leaves fronts untouched");
+    CHECK(derivedZero, "mix=0 silences derived channels + synth centre");
+    cond.setMix(0.5f);
+    CHECK(std::abs(cond.mix() - 0.5f) < 1e-6, "mix getter");
+    cond.setMix(1.0f);
+  }
+
+  {
+    auto slRmsAtMix = [&](float m) {
+      cond.reset();
+      cond.setMix(m);
+      std::mt19937 rng(9);
+      std::uniform_real_distribution<float> unif(-0.8f, 0.8f);
+      double s2 = 0;
+      int cnt = 0;
+      for (int b = 0; b < 60; ++b) {
+        for (int i = 0; i < 512; ++i) spk[kSpeakerSL][i] = unif(rng);
+        cond.process(ptrs, InputLayout::Stereo, 512);
+        if (b >= 40) {
+          for (int i = 0; i < 512; ++i) {
+            double v = spk[kSpeakerSL][i];
+            s2 += v * v;
+            ++cnt;
+          }
+        }
+      }
+      cond.setMix(1.0f);
+      return std::sqrt(s2 / cnt);
+    };
+    double r1 = slRmsAtMix(1.0f);
+    double r05 = slRmsAtMix(0.5f);
+    printf("conditioner mix scaling: mix1=%.3f mix0.5=%.3f\n", r1, r05);
+    CHECK(std::abs(r05 - 0.5 * r1) < 0.01, "mix scales derived RMS linearly");
   }
 }
 

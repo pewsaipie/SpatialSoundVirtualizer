@@ -39,6 +39,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var totalTime: TextView
     private lateinit var seekBar: SeekBar
     private lateinit var playPauseButton: Button
+    private var surroundOn = true
     private lateinit var status: TextView
 
     private val pickFlac = registerForActivityResult(
@@ -200,11 +201,27 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        val surroundButton = Button(this).apply {
+            text = "Surround: ON"
+            setOnClickListener {
+                surroundOn = !surroundOn
+                text = if (surroundOn) "Surround: ON" else "Surround: OFF"
+                if (engineReady) NativeBridge.nativeSetSurroundEnabled(surroundOn)
+                setStatus(
+                    if (surroundOn) "Surround enhanced"
+                    else "Surround off — original stereo"
+                )
+            }
+        }
         val playParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         playParams.rightMargin = dp(8)
         controls.addView(playPauseButton, playParams)
         controls.addView(
             stopButton,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        controls.addView(
+            surroundButton,
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         )
         controls.setPadding(0, dp(8), 0, dp(16))
