@@ -317,7 +317,7 @@ bool SpatialEngine::openStream() {
   const oboe::Result result = builder.openStream(stream_);
   if (result != oboe::Result::OK || stream_ == nullptr) {
     LOGE("Oboe openStream failed: %s",
-         oboe::convertResultToText(result));
+         oboe::convertToText(result));
     stream_.reset();
     return false;
   }
@@ -455,7 +455,7 @@ bool SpatialEngine::processNextBlock() {
 }
 
 oboe::DataCallbackResult SpatialEngine::onAudioReady(
-    oboe::AudioStreamBase* stream, void* audioData, int32_t numFrames) {
+    oboe::AudioStream* stream, void* audioData, int32_t numFrames) {
   (void)stream;
   auto* out = static_cast<float*>(audioData);
   const float gain = gain_.load(std::memory_order_relaxed);

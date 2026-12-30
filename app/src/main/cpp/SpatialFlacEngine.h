@@ -81,19 +81,11 @@ class SpatialEngine : public oboe::AudioStreamCallback {
   void release();
 
   // oboe::AudioStreamCallback -------------------------------------------------
-  oboe::DataCallbackResult onAudioReady(oboe::AudioStreamBase* stream,
+  // Oboe 1.9: the data callback receives the concrete AudioStream*, and
+  // the old onErrorBeforeRestart/onErrorAfterRestart virtuals are gone.
+  oboe::DataCallbackResult onAudioReady(oboe::AudioStream* stream,
                                         void* audioData,
                                         int32_t numFrames) override;
-  void onErrorBeforeRestart(oboe::AudioStreamBase* stream,
-                            oboe::Result error) override {
-    (void)stream;
-    (void)error;
-  }
-  void onErrorAfterRestart(oboe::AudioStreamBase* stream,
-                           oboe::Result error) override {
-    (void)stream;
-    (void)error;
-  }
 
  private:
   static constexpr std::size_t kRingFrames = 65536;  // ~1.4 s at 48 kHz
