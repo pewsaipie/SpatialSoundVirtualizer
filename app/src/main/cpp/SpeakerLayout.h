@@ -98,19 +98,28 @@ inline void upmixBlock(InputLayout layout, const float* interleaved,
         }
         const float mid = (l + r) * 0.5f;
         const float side = (l - r) * 0.5f;
-        const float ambient = side * 0.35f;
+        // Transparency-first staging (v5): the fronts carry the dry
+        // recording untouched. The synthesised centre is only a gentle
+        // anchor (the phantom centre from FL/FR already images
+        // perfectly in headphones; a hot C combs against them). No
+        // synthetic LFE: the fronts already carry the bass, and a
+        // full-band mid copy routed direct-to-ear only adds harshness.
+        // Derived surrounds/heights are band-shaped by the
+        // SurroundConditioner, so they can run a little hotter in-band
+        // without muddying the front image.
+        const float ambient = side * 0.50f;
         fl[i] = l;
         fr[i] = r;
-        c[i] = mid * kInvSqrt2;
-        lfe[i] = mid * 0.08f;
+        c[i] = mid * 0.25f;
+        lfe[i] = 0.0f;
         sl[i] = ambient;
         sr[i] = -ambient;
-        rl[i] = ambient * 0.55f;
-        rr[i] = -ambient * 0.55f;
-        tfl[i] = (mid * 0.22f + side * 0.12f) * kInvSqrt2;
-        tfr[i] = (mid * 0.22f - side * 0.12f) * kInvSqrt2;
-        trl[i] = (mid * 0.16f + side * 0.10f) * kInvSqrt2;
-        trr[i] = (mid * 0.16f - side * 0.10f) * kInvSqrt2;
+        rl[i] = ambient * 0.60f;
+        rr[i] = -ambient * 0.60f;
+        tfl[i] = (mid * 0.10f + side * 0.14f) * kInvSqrt2;
+        tfr[i] = (mid * 0.10f - side * 0.14f) * kInvSqrt2;
+        trl[i] = (mid * 0.07f + side * 0.11f) * kInvSqrt2;
+        trr[i] = (mid * 0.07f - side * 0.11f) * kInvSqrt2;
       }
       break;
     }

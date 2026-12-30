@@ -125,9 +125,16 @@ static void testUpmix() {
   for (int i = 0; i < 512; ++i) { in[i * 2] = 1.f; in[i * 2 + 1] = -1.f; }
   upmixBlock(InputLayout::Stereo, in, 2, 512, ptrs);
   CHECK(std::abs(bufs[kSpeakerC][0]) < 1e-6, "stereo C silent for pure side");
-  CHECK(std::abs(bufs[kSpeakerSL][0] - 0.35f) < 1e-6, "stereo SL ambient");
-  CHECK(std::abs(bufs[kSpeakerSR][0] + 0.35f) < 1e-6, "stereo SR ambient");
+  CHECK(std::abs(bufs[kSpeakerSL][0] - 0.50f) < 1e-6, "stereo SL ambient");
+  CHECK(std::abs(bufs[kSpeakerSR][0] + 0.50f) < 1e-6, "stereo SR ambient");
   CHECK(bufs[kSpeakerTFL][0] > bufs[kSpeakerTFR][0], "height follows side");
+  CHECK(bufs[kSpeakerLFE][0] == 0.0f,
+        "stereo LFE silent (bass stays in fronts)");
+
+  for (int i = 0; i < 512; ++i) { in[i * 2] = 1.f; in[i * 2 + 1] = 1.f; }
+  upmixBlock(InputLayout::Stereo, in, 2, 512, ptrs);
+  CHECK(std::abs(bufs[kSpeakerC][0] - 0.25f) < 1e-6, "stereo C gentle anchor");
+  CHECK(std::abs(bufs[kSpeakerSL][0]) < 1e-6, "stereo SL silent for pure mid");
 
   float in6[512 * 6];
   for (int i = 0; i < 512; ++i)
@@ -449,6 +456,11 @@ static void testConditioner() {
   printf("conditioner rear LP: 12kHz/1kHz RMS ratio = %.3f\n", rHf / rMid);
   CHECK(rHf / rMid < 0.65, "rear low-pass attenuates HF");
   CHECK(rMid > 0.48, "rear low-pass preserves mid band");
+  double sLf = sineRms(kSpeakerSL, 100.0, InputLayout::Stereo);
+  double sHf = sineRms(kSpeakerSL, 3000.0, InputLayout::Stereo);
+  printf("conditioner side HP: 100Hz/3kHz RMS ratio = %.3f\n", sLf / sHf);
+  CHECK(sLf / sHf < 0.25, "side high-pass keeps bass in the fronts");
+  CHECK(sHf > 0.48, "side high-pass preserves presence band");
 
   {
     cond.reset();

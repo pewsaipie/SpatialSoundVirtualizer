@@ -89,14 +89,16 @@ namespace {
 // the limiter harder, which read as grain at high volume.)
 constexpr float kMasterGain = 0.26f;
 
-// Soft-knee limiter: linear below 0.88, asymptotic to 1.0 above it.
-// Bounds the coherent-summation peaks of the 11-speaker mix so the
-// float output never hard-clips at the device. Audio-thread safe:
-// one branch, plus tanhf only on samples above the knee.
+// Soft-knee limiter: linear below 0.92, asymptotic to 1.0 above it.
+// Peaks are controlled at the source (band-shaped derived channels +
+// conservative upmix staging), so this is a rarely-touched safety
+// net against hard clipping at the device rather than an everyday
+// dynamics processor. Audio-thread safe: one branch, plus tanhf
+// only on samples above the knee.
 inline float softLimit(float x) noexcept {
   const float ax = std::fabs(x);
-  if (ax <= 0.88f) return x;
-  const float y = 0.88f + 0.12f * std::tanh((ax - 0.88f) * 8.0f);
+  if (ax <= 0.92f) return x;
+  const float y = 0.92f + 0.08f * std::tanh((ax - 0.92f) * 8.0f);
   return x < 0.0f ? -y : y;
 }
 }  // namespace
