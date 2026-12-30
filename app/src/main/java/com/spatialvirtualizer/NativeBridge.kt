@@ -36,7 +36,7 @@ object NativeBridge {
 
     /**
      * Master output gain, clamped natively to [0, 1]. The engine
-     * defaults to a 0.25 trim (the 11-speaker mix sums ~+10..16 dB)
+     * defaults to a 0.22 trim (the 11-speaker mix sums ~+10..16 dB)
      * and hard-bounds peaks with a soft limiter.
      */
     external fun nativeSetGain(gain: Float)
@@ -55,6 +55,9 @@ object NativeBridge {
 
     external fun nativeIsPlaying(): Boolean
     external fun nativeIsFinished(): Boolean
+
+    /** Oboe callback overruns (audible dropouts) on the current stream. */
+    external fun nativeGetXRunCount(): Int
 
     /** Stops playback, joins the decode thread and frees the engine. */
     external fun nativeRelease()

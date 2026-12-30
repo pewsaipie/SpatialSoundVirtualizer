@@ -324,12 +324,60 @@ static void testHeadroom() {
   CHECK(peakTrimmed < 1.0, "default trim keeps worst-case sine below clipping");
 }
 
+// ---------------------------------------------------------------------------
+// 7. Resampler long-stream stability + alias rejection (regressions found
+//    via on-device reports: variable pace and HF grain)
+// ---------------------------------------------------------------------------
+static void testResamplerLongStream() {
+  const int ch = 1, frames = 480000;  // 10 s
+  std::vector<float> in(frames);
+  for (int i = 0; i < frames; ++i)
+    in[i] = 0.8f * sinf(2 * M_PI * 440.0f * i / 48000.0f);
+  Resampler rs;
+  CHECK(rs.prepare(48000, 44100, ch), "long-stream prepare");
+  auto out = resampleAll(rs, in, ch);
+  printf("long-stream: outFrames=%zu (expect ~441000)\n", out.size());
+  CHECK(std::abs((int)out.size() - 441000) <= 2, "long-stream frame count exact");
+  double maxDev = 0;
+  for (int w = 0; w < 20; ++w) {
+    double f = zeroCrossFreq(out, ch, w * 22050, 22050, 44100);
+    maxDev = std::max(maxDev, std::abs(f - 440.0));
+  }
+  printf("long-stream: max window freq deviation = %.2f Hz\n", maxDev);
+  CHECK(maxDev <= 4.0, "no wow/flutter over long stream");
+}
+
+static void testResamplerAliasRejection() {
+  // 23.5 kHz tone is above the 44.1 kHz Nyquist (22.05 kHz): a good
+  // resampler rejects it; a short kernel aliases it in audibly
+  // (the previous 32-tap kernel measured only -17 dB residual).
+  const int ch = 1, frames = 48000;
+  std::vector<float> in(frames);
+  for (int i = 0; i < frames; ++i)
+    in[i] = 0.8f * sinf(2 * M_PI * 23500.0f * i / 48000.0f);
+  Resampler rs;
+  CHECK(rs.prepare(48000, 44100, ch), "alias prepare");
+  auto out = resampleAll(rs, in, ch);
+  double sum2 = 0;
+  int cnt = 0;
+  for (size_t i = out.size() / 4; i < out.size() / 2; ++i) {
+    sum2 += (double)out[i] * out[i];
+    ++cnt;
+  }
+  double rms = std::sqrt(sum2 / std::max(1, cnt));
+  double db = 20 * log10(rms / 0.566 + 1e-12);
+  printf("alias rejection: residual %.1f dB (must be < -45 dB)\n", db);
+  CHECK(db < -45.0, "deep alias rejection near output Nyquist");
+}
+
 int main() {
   testConvolution();
   testIrResampleAndLfe();
   testUpmix();
   testRingBuffer();
   testResampler();
+  testResamplerLongStream();
+  testResamplerAliasRejection();
   testHeadroom();
   printf(failures ? "\n%d FAILURES\n" : "\nALL ENGINE CORE TESTS PASSED\n", failures);
   return failures ? 1 : 0;

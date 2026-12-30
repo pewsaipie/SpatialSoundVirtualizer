@@ -23,10 +23,10 @@ namespace spatial {
 
 class Resampler {
  public:
-  static constexpr int kHalfLen = 16;           // taps per side
-  static constexpr int kTaps = 2 * kHalfLen;    // 32-tap kernel
+  static constexpr int kHalfLen = 64;           // taps per side
+  static constexpr int kTaps = 2 * kHalfLen;    // 128-tap kernel
   static constexpr int kPhases = 512;           // polyphase subdivisions
-  static constexpr double kKaiserBeta = 8.0;
+  static constexpr double kKaiserBeta = 9.5;
 
   bool prepare(int inputRate, int outputRate, int channels) {
     if (inputRate <= 0 || outputRate <= 0 || channels < 1) return false;
@@ -34,7 +34,9 @@ class Resampler {
     outRate_ = outputRate;
     channels_ = channels;
     step_ = static_cast<double>(inputRate) / outputRate;  // in per out
-    scale_ = std::min(1.0, static_cast<double>(outputRate) / inputRate);
+    // 0.97 guard band: puts the transition band below the output
+    // Nyquist so aliasing rejection stays deep for content near it.
+    scale_ = std::min(1.0, static_cast<double>(outputRate) / inputRate * 0.97);
     table_.assign(static_cast<std::size_t>(kPhases) * kTaps, 0.0f);
     buildTable();
     buffer_.clear();

@@ -82,14 +82,14 @@ bool loadAssetWav(AAssetManager* manager, const char* path, RawIrData* out) {
 }  // namespace
 
 namespace {
-// Soft-knee limiter: linear below 0.8, asymptotic to 1.0 above it.
+// Soft-knee limiter: linear below 0.88, asymptotic to 1.0 above it.
 // Bounds the coherent-summation peaks of the 11-speaker mix so the
 // float output never hard-clips at the device. Audio-thread safe:
 // one branch, plus tanhf only on samples above the knee.
 inline float softLimit(float x) noexcept {
   const float ax = std::fabs(x);
-  if (ax <= 0.8f) return x;
-  const float y = 0.8f + 0.2f * std::tanh((ax - 0.8f) * 5.0f);
+  if (ax <= 0.88f) return x;
+  const float y = 0.88f + 0.12f * std::tanh((ax - 0.88f) * 8.0f);
   return x < 0.0f ? -y : y;
 }
 }  // namespace
@@ -193,6 +193,10 @@ bool SpatialEngine::loadFile(int fd) {
     LOGE("fdopen failed for fd %d", fd);
     return false;
   }
+  // Large stdio buffer: SAF providers can be slow to service many
+  // small reads; one 256 KiB buffer keeps the decode thread ahead of
+  // the ring buffer and avoids audible pacing stalls.
+  std::setvbuf(file_, nullptr, _IOFBF, 262144);
   flac_ = drflac_open(&SpatialEngine::flacRead, &SpatialEngine::flacSeek,
                       &SpatialEngine::flacTell, file_, nullptr);
   if (flac_ == nullptr) {
@@ -686,6 +690,14 @@ Java_com_spatialvirtualizer_NativeBridge_nativeIsFinished(JNIEnv* env,
   (void)env;
   (void)thiz;
   return (engine() != nullptr && engine()->isFinished()) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_spatialvirtualizer_NativeBridge_nativeGetXRunCount(JNIEnv* env,
+                                                            jobject thiz) {
+  (void)env;
+  (void)thiz;
+  return engine() != nullptr ? static_cast<jint>(engine()->xRunCount()) : 0;
 }
 
 extern "C" JNIEXPORT void JNICALL

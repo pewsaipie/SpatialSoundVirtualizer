@@ -81,6 +81,9 @@ class SpatialEngine : public oboe::AudioStreamCallback {
   bool isPlaying() const { return playing_.load(std::memory_order_relaxed); }
   bool isFinished() const { return finished_.load(std::memory_order_relaxed); }
   bool hasFile() const { return flac_ != nullptr; }
+  std::int32_t xRunCount() const {
+    return stream_ != nullptr ? stream_->getXRunCount() : 0;
+  }
 
   void release();
 
@@ -143,10 +146,10 @@ class SpatialEngine : public oboe::AudioStreamCallback {
   std::atomic<bool> playing_{false};
   std::atomic<bool> finished_{false};
   std::atomic<std::int64_t> positionFrames_{0};
-  // Default trim 0.25: the 11-speaker coherent summation measures
+  // Default trim 0.22: the 11-speaker coherent summation measures
   // roughly +10..16 dB before limiting, so unity loudness sits well
   // below a UI gain of 1.0. The callback soft-limiter bounds peaks.
-  std::atomic<float> gain_{0.25f};
+  std::atomic<float> gain_{0.22f};
   // Seek handshake: control thread sets pendingSeek_ + resetRequested_;
   // the decode thread executes the dr_flac seek, the audio callback
   // resets convolver/staging state when it next runs.

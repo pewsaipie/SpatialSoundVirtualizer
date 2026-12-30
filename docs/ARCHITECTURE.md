@@ -128,15 +128,19 @@ missing, that speaker falls back to a dry identity tap.
 ## Phase-1 limitations / follow-ups
 
 - The Oboe stream opens at the device-native rate and the decode thread
-  resamples file→stream with a 32-tap Kaiser polyphase sinc (`Resampler.h`).
+  resamples file→stream with a 128-tap Kaiser polyphase sinc (`Resampler.h`;
+  a 32-tap version measured only −17 dB alias rejection and audibly
+  aliased HF content into grain).
   Forcing the file rate on exclusive/direct paths caused wrong-speed
   playback on hardware with a different native rate.
 - HRTF IRs are single-partition (≤512 taps ≈ 10.7 ms @ 48 kHz) — fine
   for direct-path HRIRs, not for long room responses.
 - Gain staging: 11-speaker coherent summation measures ~+10..16 dB, so
-  the engine defaults to a 0.25 trim (volume slider 0..1) and the
-  callback soft-limits above 0.8 (asymptote 1.0). No loudness
+  the engine defaults to a 0.22 trim (volume slider 0..1) and the
+  callback soft-limits above 0.88 (asymptote 1.0). No loudness
   normalisation (LUFS) yet.
+- Callback xruns (dropouts from CPU overruns or route clock drift)
+  surface in the UI format line as `xruns N` for on-device diagnosis.
 - Playback stops with the activity (no foreground service / media
   notification yet); rotation releases the engine.
 - Seek position display can drift by a few blocks around the seek

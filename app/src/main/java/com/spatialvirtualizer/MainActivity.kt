@@ -31,6 +31,7 @@ class MainActivity : ComponentActivity() {
     private var engineReady = false
     private var scrubbing = false
     private var hasTrack = false
+    private var baseFormatInfo = 
 
     private lateinit var trackInfo: TextView
     private lateinit var formatInfo: TextView
@@ -218,9 +219,9 @@ class MainActivity : ComponentActivity() {
 
         val volumeBar = SeekBar(this).apply {
             max = 100
-            // Engine default trim is 0.25 (11-speaker summation runs
+            // Engine default trim is 0.22 (11-speaker summation runs
             // ~+10..16 dB hot); slider maps 0..1.0 onto that gain.
-            progress = 25
+            progress = 22
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onStartTrackingTouch(seekBar: SeekBar) {}
                 override fun onProgressChanged(
@@ -286,19 +287,21 @@ class MainActivity : ComponentActivity() {
         if (!ok) {
             hasTrack = false
             trackInfo.text = "No file loaded"
+            baseFormatInfo = ""
             formatInfo.text = "—"
             setStatus("Could not decode that file. Choose a .flac file.")
             return
         }
         hasTrack = true
         trackInfo.text = name
-        formatInfo.text = String.format(
+        baseFormatInfo = String.format(
             Locale.US,
             "%s · %d channels · %d Hz",
             NativeBridge.nativeGetLayoutName(),
             NativeBridge.nativeGetChannels(),
             NativeBridge.nativeGetSampleRate()
         )
+        formatInfo.text = baseFormatInfo
         seekBar.max = durationSeconds().toInt().coerceAtLeast(0)
         seekBar.progress = 0
         NativeBridge.nativePlay()
@@ -327,6 +330,10 @@ class MainActivity : ComponentActivity() {
             else -> "Play"
         }
         if (!hasTrack) return
+
+        val xruns = NativeBridge.nativeGetXRunCount()
+        formatInfo.text =
+            if (xruns > 0) "$baseFormatInfo · xruns $xruns" else baseFormatInfo
 
         val rate = NativeBridge.nativeGetSampleRate()
         val duration = NativeBridge.nativeGetDurationFrames()
