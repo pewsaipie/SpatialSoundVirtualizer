@@ -1,5 +1,11 @@
 # Product and Technical Design
 
+> **Superseded.** The Android app pivoted from the session-0 output-effect
+> approach described below to a dedicated local FLAC player with a native
+> C++ HRTF engine (Oboe + dr_flac + KissFFT). See
+> [`ARCHITECTURE.md`](ARCHITECTURE.md). This document is kept as the
+> historical record of the output-effect prototype.
+
 ## Product goal
 
 Build a low-friction Android sound-effects app with four listener presets: **Movie, Music, Voice, Bass**. The app should process the original playback path—no audio loopback/replay, no user-tunable DSP controls, no microphone input, and no screen-sharing capture prompt.

@@ -38,7 +38,8 @@ jobs:
         uses: android-actions/setup-android@v4
 
       - name: Install Android SDK packages
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+        # CMake + the pinned NDK are required by the Oboe/dr_flac native build.
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" "ndk;27.0.12077973"
 
       - name: Assemble debug APK
         run: gradle --no-daemon assembleDebug

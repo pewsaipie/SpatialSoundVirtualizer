@@ -1,0 +1,150 @@
+# Architecture: local FLAC spatial audio engine
+
+This document records the pivot from the system output-effect prototype
+(session-0 `Equalizer`/`Virtualizer`, see `docs/PRODUCT_DESIGN.md`) to a
+dedicated local player: **Storage Access Framework file → `dr_flac`
+decode → adaptive upmix to a virtual 7.1.4 layout → `HrtfBank`
+binaural convolution → Oboe output**. The app no longer processes other
+apps' audio; it plays files the user picks, with a from-scratch
+"HRTF spatialiser" in native code.
+
+## Audit of the pre-pivot tree
+
+| Path | Verdict | Notes |
+| --- | --- | --- |
+| `OutputEffectService.java` | **Deleted** | Session-0 output-mix effects are deprecated on Android and were the thing being pivoted away from. |
+| `MainActivity.java` | **Rewritten as Kotlin** (`MainActivity.kt`) | Programmatic-view style kept; preset buttons replaced by SAF picker + transport controls. |
+| `app/build.gradle`, root `build.gradle` | **Modified** | Kotlin plugin, `prefab = true`, Oboe 1.9.0, `activity-ktx`, pinned NDK 27.0.12077973 + CMake 3.22.1. |
+| `AndroidManifest.xml` | **Modified** | Service and its foreground-service/audio permissions removed; no permissions remain (SAF needs none). |
+| `dsp-core/` (C++17 `openatmos`) | **Kept, desktop only** | Still built/tested by `openatmos-dsp.yml` and used by `desktop-cli`. The Android engine mirrors its speaker indices and stereo-upmix coefficients but is self-contained per the target spec, so the APK does not link it. |
+| `tests/`, `desktop-cli/` | **Kept unchanged** | Desktop WAV testbench remains the offline render path. |
+| `CMakeLists.txt` (root) | **Kept unchanged** | Desktop project; the app has its own `app/src/main/cpp/CMakeLists.txt`. |
+| `scripts/download-hrtf.sh` | **Kept** | Still the way to fetch the MIT KEMAR SOFA for the desktop core. |
+| `.github/workflows/openatmos-dsp.yml` | **Unchanged** | Desktop CI unaffected. |
+| `.github/workflows/android-build.yml` | **Modified** | Also installs CMake + pinned NDK for the native build. |
+| `AGENTS.md` / `CLAUDE.md` | **Kept, now also governing the app engine** | The real-time contract (prepare-time allocation, zero-alloc callback, atomics) is exactly the model `HrtfBank`/callback follow. |
+| `docs/PRODUCT_DESIGN.md` | **Kept, marked superseded** | Historical record of the output-effect approach. |
+
+## File tree after the pivot
+
+```text
+app/
+  build.gradle                       Kotlin + Prefab + Oboe 1.9.0 + CMake/NDK pins
+  src/main/
+    AndroidManifest.xml              MainActivity only; no permissions
+    assets/hrtf/                     11 synthetic HRTF WAVs (see below)
+      fl.wav fr.wav c.wav
+      sl.wav sr.wav rl.wav rr.wav
+      tfl.wav tfr.wav trl.wav trr.wav
+    java/com/spatialvirtualizer/
+      MainActivity.kt                SAF picker, transport, seek/volume UI
+      NativeBridge.kt                JNI facade (external funs)
+    cpp/
+      CMakeLists.txt                 oboe::oboe (Prefab) + kissfft + spatialaudio
+      SpatialFlacEngine.h/.cpp       engine, decode thread, Oboe callback, JNI
+      HrtfBank.h/.cpp                11-speaker overlap-add fast convolution
+      SpeakerLayout.h                12-ch layout, detection, upmix matrices
+      RingBuffer.h                   lock-free SPSC float FIFO
+      Resampler.h                    polyphase sinc SRC (file rate -> native stream rate)
+      dr_flac.h  dr_wav.h            vendored single-header decoders (dr_libs)
+      kiss_fft.{c,h} kiss_fftr.{c,h} vendored KissFFT (+ _kiss_fft_guts.h, kiss_fft_log.h)
+      NOTICE                         third-party licences
+scripts/generate-hrtf.py             regenerates assets/hrtf/*.wav deterministically
+dsp-core/  desktop-cli/  tests/      unchanged desktop core + testbench
+docs/ARCHITECTURE.md                 this file
+```
+
+## Pipeline
+
+```text
+OpenDocument picker (audio/flac, audio/x-flac, */*)
+  → ParcelFileDescriptor.detachFd()
+  → JNI nativeLoadFile(fd)                     [fd ownership transfers to C++]
+  → fdopen + drflac_open(read/seek/tell on FILE*)
+  -> pFlac->channels / sampleRate select layout (1/2/6/8 ch, else stereo fold)
+
+decode thread ──drflac──▶ Resampler(file Hz → native stream Hz)──▶ SpscRingBuffer
+Oboe callback ──▶ staging FIFO ──▶ 512-frame blocks ──▶ upmixBlock ──▶ HrtfBank
+HrtfBank: 11× forward FFT + multiply-accumulate (pre-scaled HRTF spectra)
+          + 2× inverse FFT + overlap-add; LFE added dry to both ears
+        ──▶ stereo float32 ──▶ Oboe output stream (LowLatency, Exclusive)
+```
+
+### Adaptive layout / upmixing (`SpeakerLayout.h`)
+
+Virtual layout (indices match `openatmos::Speaker`):
+`FL FR C LFE SL SR RL RR TFL TFR TRL TRR`, heights at ±30°/±150° azimuth,
++45° elevation.
+
+- **Stereo 2.0:** Mid/Side extraction (`M=(L+R)/2`, `S=(L-R)/2`) with the
+  desktop core's proven coefficients — side signal feeds SL/SR and, at
+  0.55×, RL/RR; mid/side blends synthesise the height layer. Mono and
+  exotic channel counts fold to that same path.
+- **5.1:** discrete FL/FR/C/LFE/SL/SR map 1:1; RL/RR derived at 0.30×
+  from SL/SR; heights derived from fronts + centre.
+- **7.1:** full discrete bed; heights derived similarly.
+- **LFE always bypasses the HRTF** and is added equally to both ears.
+
+### `HrtfBank` fast convolution
+
+- `BLOCK_SIZE = 512`, `FFT_SIZE = 1024`, half-spectrum 513 bins (`kiss_fftr`).
+- IRs are truncated/padded to 512 taps (single partition covers the whole
+  response), linearly resampled to the stream rate when needed, and their
+  spectra pre-scaled by `1/1024` to cancel KissFFT's unscaled inverse.
+- Per block: zero-pad → forward FFT per speaker → accumulate into
+  `sumFreqL/sumFreqR` → **2 inverse FFTs total** → add 512-sample overlap
+  tail → add LFE. All buffers are allocated in `prepare()`; `processBlock()`
+  is zero-allocation with bounded loops, per `AGENTS.md`.
+- Host-verified against a naive time-domain convolution (max err ~2e-6).
+
+### Threading
+
+| Thread | Work | May allocate? |
+| --- | --- | --- |
+| Main (Kotlin) | Picker, UI, JNI control calls | Yes |
+| Decode | `dr_flac` reads → resample → ring-buffer writes; executes seeks | Yes (its own chunk buffers) |
+| Oboe callback | Ring reads, upmix, `HrtfBank`, staging copy | **No** |
+
+Seeks cross threads through atomics: the control thread publishes a
+target frame + reset flag; the decode thread performs the `dr_flac`
+seek and drains the ring; the callback resets convolver tails/staging
+and re-bases the position counter. At most one stale block can slip
+through mid-seek (accepted Phase-1 behaviour).
+
+## Bundled HRTFs (`assets/hrtf/`)
+
+Eleven stereo 16-bit WAVs, 512 frames @ 48 kHz, generated by
+`scripts/generate-hrtf.py` as *clean* synthetic HRIRs: fractional-delay
+direct path (windowed sinc; Woodworth ITD — side speakers measure
+±0.656 ms, the physical maximum), contralateral head-shadow lowpass,
+and a gentle pinna notch that rises with elevation. (v1 used random
+noise bursts, which audibly grain/hiss-smear the signal — do not
+reintroduce them.) They are still placeholders with correct geometry,
+**not measurements**. Drop in measured MIT KEMAR / SADIE II impulse
+responses under the same filenames to upgrade quality; the engine
+resamples them to the stream rate at load time. If an asset is
+missing, that speaker falls back to a dry identity tap.
+
+## Phase-1 limitations / follow-ups
+
+- The Oboe stream opens at the device-native rate and the decode thread
+  resamples file→stream with a 128-tap Kaiser polyphase sinc (`Resampler.h`;
+  a 32-tap version measured only −17 dB alias rejection and audibly
+  aliased HF content into grain).
+  Forcing the file rate on exclusive/direct paths caused wrong-speed
+  playback on hardware with a different native rate.
+- HRTF IRs are single-partition (≤512 taps ≈ 10.7 ms @ 48 kHz) — fine
+  for direct-path HRIRs, not for long room responses.
+- Gain staging: 11-speaker coherent summation measures ~+10..16 dB, so
+  the engine defaults to a 0.22 trim (volume slider 0..1) and the
+  callback soft-limits above 0.88 (asymptote 1.0). No loudness
+  normalisation (LUFS) yet.
+- Callback xruns (dropouts from CPU overruns or route clock drift)
+  surface in the UI format line as `xruns N` for on-device diagnosis.
+- Playback stops with the activity (no foreground service / media
+  notification yet); rotation releases the engine.
+- Seek position display can drift by a few blocks around the seek
+  handshake; audio output is unaffected.
+- Not yet built on a device in this environment: validate the APK,
+  SAF edge cases (providers reporting `application/octet-stream`,
+  non-seekable streams), and Bluetooth/USB routes on hardware.

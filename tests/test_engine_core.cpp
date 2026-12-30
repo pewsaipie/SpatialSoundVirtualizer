@@ -1,0 +1,384 @@
+// Host tests for the Android engine's platform-free DSP core
+// (HrtfBank, SpeakerLayout upmix, SPSC ring buffer, Resampler).
+// These mirror the engine chain: FLAC-rate frames -> resample ->
+// upmix -> HrtfBank convolution -> trimmed stereo out.
+#include "HrtfBank.h"
+#include "Resampler.h"
+#include "RingBuffer.h"
+#include "SpeakerLayout.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <random>
+#include <thread>
+#include <vector>
+
+using namespace spatial;
+
+static int failures = 0;
+#define CHECK(cond, msg)                                       \
+  do {                                                         \
+    if (!(cond)) {                                             \
+      printf("FAIL: %s (line %d)\n", msg, __LINE__);           \
+      ++failures;                                              \
+    }                                                          \
+  } while (0)
+
+// ---------------------------------------------------------------------------
+// 1. Streaming convolution vs naive time-domain reference
+// ---------------------------------------------------------------------------
+static void testConvolution() {
+  HrtfBank bank;
+  CHECK(bank.prepare(48000), "convolution prepare");
+  std::mt19937 rng(42);
+  std::uniform_real_distribution<float> dist(-1.f, 1.f);
+  std::vector<float> irL(256), irR(256);
+  for (auto& v : irL) v = dist(rng) * 0.3f;
+  for (auto& v : irR) v = dist(rng) * 0.3f;
+  bank.setSpeakerIr(0, irL.data(), irR.data(), 256, 48000);  // FL
+  for (int s = 1; s < HrtfBank::kSpeakers; ++s) bank.setSpeakerIdentity(s);
+
+  std::vector<float> in(4 * 512);
+  for (auto& v : in) v = dist(rng);
+  std::vector<float> refL(in.size() + 256, 0.f), refR(in.size() + 256, 0.f);
+  for (size_t n = 0; n < in.size(); ++n)
+    for (int k = 0; k < 256; ++k) {
+      refL[n + k] += in[n] * irL[k];
+      refR[n + k] += in[n] * irR[k];
+    }
+
+  std::vector<float> outL, outR, lfe(512, 0.f);
+  const float* inputs[HrtfBank::kSpeakers] = {};
+  float silence[512] = {};
+  for (int s = 0; s < HrtfBank::kSpeakers; ++s) inputs[s] = silence;
+  for (int b = 0; b < 4; ++b) {
+    inputs[0] = in.data() + b * 512;
+    float oL[512], oR[512];
+    bank.processBlock(inputs, lfe.data(), oL, oR);
+    outL.insert(outL.end(), oL, oL + 512);
+    outR.insert(outR.end(), oR, oR + 512);
+  }
+  double maxErr = 0;
+  for (size_t i = 0; i < outL.size(); ++i) {
+    maxErr = std::max(maxErr, (double)std::abs(outL[i] - refL[i]));
+    maxErr = std::max(maxErr, (double)std::abs(outR[i] - refR[i]));
+  }
+  printf("convolution max abs err vs naive: %.3e\n", maxErr);
+  CHECK(maxErr < 1e-4, "streaming convolution matches naive reference");
+}
+
+// ---------------------------------------------------------------------------
+// 2. IR resampling + LFE bypass
+// ---------------------------------------------------------------------------
+static void testIrResampleAndLfe() {
+  {
+    HrtfBank bank;
+    CHECK(bank.prepare(48000), "prepare resample");
+    std::vector<float> ir(512, 0.f);
+    ir[441] = 0.5f;  // 10 ms at 44.1 kHz -> sample 480 at 48 kHz
+    bank.setSpeakerIr(2, ir.data(), ir.data(), 512, 44100);  // C
+    for (int s = 0; s < HrtfBank::kSpeakers; ++s)
+      if (s != 2) bank.setSpeakerIdentity(s);
+    float in[512] = {};
+    in[0] = 1.f;
+    const float* inputs[HrtfBank::kSpeakers] = {};
+    float silence[512] = {};
+    for (int s = 0; s < HrtfBank::kSpeakers; ++s) inputs[s] = silence;
+    inputs[2] = in;
+    float oL[512], oR[512];
+    bank.processBlock(inputs, nullptr, oL, oR);
+    float peak = 0;
+    int peakIdx = -1;
+    for (int i = 0; i < 512; ++i)
+      if (std::abs(oL[i]) > peak) { peak = std::abs(oL[i]); peakIdx = i; }
+    printf("resampled IR peak %.3f at %d (expect near 480)\n", peak, peakIdx);
+    CHECK(peakIdx > 460 && peakIdx < 500, "resampled tap near expected position");
+  }
+  {
+    HrtfBank bank;
+    CHECK(bank.prepare(48000), "prepare lfe");
+    for (int s = 0; s < HrtfBank::kSpeakers; ++s) bank.setSpeakerIdentity(s);
+    const float* inputs[HrtfBank::kSpeakers] = {};
+    float silence[512] = {};
+    for (int s = 0; s < HrtfBank::kSpeakers; ++s) inputs[s] = silence;
+    float lfe[512];
+    for (int i = 0; i < 512; ++i) lfe[i] = 0.25f;
+    float oL[512], oR[512];
+    bank.processBlock(inputs, lfe, oL, oR);
+    bool ok = true;
+    for (int i = 0; i < 512; ++i) ok &= (oL[i] == 0.25f && oR[i] == 0.25f);
+    CHECK(ok, "LFE lands unfiltered in both ears");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Upmix matrices
+// ---------------------------------------------------------------------------
+static void testUpmix() {
+  float bufs[kSpeakerCount][512];
+  float* ptrs[kSpeakerCount];
+  for (int i = 0; i < kSpeakerCount; ++i) ptrs[i] = bufs[i];
+
+  float in[512 * 2];
+  for (int i = 0; i < 512; ++i) { in[i * 2] = 1.f; in[i * 2 + 1] = -1.f; }
+  upmixBlock(InputLayout::Stereo, in, 2, 512, ptrs);
+  CHECK(std::abs(bufs[kSpeakerC][0]) < 1e-6, "stereo C silent for pure side");
+  CHECK(std::abs(bufs[kSpeakerSL][0] - 0.35f) < 1e-6, "stereo SL ambient");
+  CHECK(std::abs(bufs[kSpeakerSR][0] + 0.35f) < 1e-6, "stereo SR ambient");
+  CHECK(bufs[kSpeakerTFL][0] > bufs[kSpeakerTFR][0], "height follows side");
+
+  float in6[512 * 6];
+  for (int i = 0; i < 512; ++i)
+    for (int c = 0; c < 6; ++c) in6[i * 6 + c] = c + 1.f;
+  upmixBlock(InputLayout::Surround51, in6, 6, 512, ptrs);
+  CHECK(bufs[kSpeakerFL][0] == 1.f && bufs[kSpeakerC][0] == 3.f &&
+            bufs[kSpeakerLFE][0] == 4.f && bufs[kSpeakerSR][0] == 6.f,
+        "5.1 discrete map");
+  CHECK(std::abs(bufs[kSpeakerRL][0] - 5.f * 0.30f) < 1e-6, "5.1 derived rear");
+
+  float in8[512 * 8];
+  for (int i = 0; i < 512; ++i)
+    for (int c = 0; c < 8; ++c) in8[i * 8 + c] = c + 1.f;
+  upmixBlock(InputLayout::Surround71, in8, 8, 512, ptrs);
+  CHECK(bufs[kSpeakerRL][0] == 7.f && bufs[kSpeakerRR][0] == 8.f, "7.1 discrete map");
+
+  CHECK(detectLayout(2) == InputLayout::Stereo &&
+            detectLayout(6) == InputLayout::Surround51 &&
+            detectLayout(8) == InputLayout::Surround71 &&
+            detectLayout(1) == InputLayout::Mono,
+        "layout detection");
+}
+
+// ---------------------------------------------------------------------------
+// 4. Ring buffer integrity across wraps (threaded)
+// ---------------------------------------------------------------------------
+static void testRingBuffer() {
+  SpscRingBuffer rb;
+  CHECK(rb.init(65536, 2), "ring init");
+  const int total = 4 * 65536;
+  std::thread producer([&] {
+    std::vector<float> chunk(2 * 1024);
+    int sent = 0;
+    while (sent < total) {
+      int n = std::min(1024, total - sent);
+      for (int i = 0; i < n; ++i) {
+        chunk[i * 2] = (float)(sent + i);
+        chunk[i * 2 + 1] = -(float)(sent + i);
+      }
+      size_t w = rb.write(chunk.data(), n);
+      sent += (int)w;
+      if (w == 0) std::this_thread::yield();
+    }
+  });
+  bool ok = true;
+  int received = 0;
+  std::vector<float> tmp(2 * 777);
+  while (received < total && ok) {
+    size_t r = rb.read(tmp.data(), 777);
+    for (size_t i = 0; i < r; ++i) {
+      float expect = (float)(received + (int)i);
+      if (tmp[i * 2] != expect || tmp[i * 2 + 1] != -expect) { ok = false; break; }
+    }
+    received += (int)r;
+    if (r == 0) std::this_thread::yield();
+  }
+  producer.join();
+  CHECK(ok, "ring buffer preserves order/content across wraps");
+  CHECK(received == total, "ring buffer delivered all frames");
+}
+
+// ---------------------------------------------------------------------------
+// 5. Resampler: frame counts, pitch, level, DC, reset
+// ---------------------------------------------------------------------------
+static std::vector<float> resampleAll(Resampler& rs, const std::vector<float>& in, int ch) {
+  std::vector<float> out;
+  out.reserve(in.size() * 2);
+  std::vector<float> buf(65536);
+  const int chunk = 2048;
+  for (size_t off = 0; off < in.size(); off += (size_t)chunk * ch) {
+    int frames = (int)std::min((size_t)chunk, (in.size() - off) / ch);
+    int n = rs.process(in.data() + off, frames, buf.data(), 65536);
+    out.insert(out.end(), buf.data(), buf.data() + (size_t)n * ch);
+  }
+  int n;
+  while ((n = rs.flush(buf.data(), 65536)) > 0)
+    out.insert(out.end(), buf.data(), buf.data() + (size_t)n * ch);
+  return out;
+}
+
+static double zeroCrossFreq(const std::vector<float>& x, int ch, int skip, int frames, int rate) {
+  int crossings = 0;
+  for (int i = skip + 1; i < skip + frames; ++i) {
+    float a = x[(size_t)i * ch], b = x[(size_t)(i - 1) * ch];
+    if (a >= 0 && b < 0) ++crossings;
+  }
+  return (double)crossings * rate / frames;
+}
+
+static void testResampler() {
+  {
+    Resampler rs;
+    CHECK(rs.prepare(48000, 48000, 2), "resampler passthrough prepare");
+    CHECK(rs.passthrough(), "resampler passthrough flag");
+    std::vector<float> in = {0.1f, -0.2f, 0.3f, -0.4f, 0.5f, -0.6f};
+    float out[6];
+    int n = rs.process(in.data(), 3, out, 3);
+    CHECK(n == 3 && out[0] == 0.1f && out[5] == -0.6f, "resampler passthrough identity");
+    CHECK(rs.flush(out, 3) == 0, "resampler passthrough flush empty");
+  }
+  struct Case { int in, out; double freq; };
+  const Case cases[] = {{48000, 44100, 1000}, {44100, 48000, 1000}, {48000, 96000, 1000},
+                        {96000, 48000, 1000}, {48000, 44100, 10000}, {44100, 48000, 15000}};
+  for (const Case& c : cases) {
+    int ch = 2, frames = c.in;
+    std::vector<float> in((size_t)frames * ch);
+    for (int i = 0; i < frames; ++i) {
+      float v = 0.8f * sinf(2 * M_PI * (float)c.freq * i / c.in);
+      in[(size_t)i * ch] = v;
+      in[(size_t)i * ch + 1] = -v;
+    }
+    Resampler rs;
+    CHECK(rs.prepare(c.in, c.out, ch), "resampler prepare case");
+    auto outv = resampleAll(rs, in, ch);
+    int outFrames = (int)(outv.size() / ch);
+    double fEst = zeroCrossFreq(outv, ch, c.out / 4, c.out / 2, c.out);
+    double sum2 = 0;
+    int cnt = 0;
+    for (int i = outFrames / 4; i < outFrames / 2; ++i) {
+      double v = outv[(size_t)i * ch];
+      sum2 += v * v;
+      ++cnt;
+    }
+    double rms = std::sqrt(sum2 / std::max(1, cnt));
+    printf("resample %d->%d @%.0fHz: frames=%d freq=%.1f rms=%.3f\n",
+           c.in, c.out, c.freq, outFrames, fEst, rms);
+    CHECK(std::abs(outFrames - c.out) <= 4, "resampler frame count");
+    CHECK(std::abs(fEst - c.freq) <= 5.0, "resampler preserves pitch (no speed change)");
+    CHECK(rms > 0.52 && rms < 0.62, "resampler preserves level");
+  }
+  {
+    Resampler rs;
+    CHECK(rs.prepare(48000, 44100, 1), "resampler dc prepare");
+    std::vector<float> in(48000, 0.5f);
+    auto outv = resampleAll(rs, in, 1);
+    CHECK(std::abs(outv[outv.size() / 2] - 0.5f) < 0.01, "resampler DC gain unity");
+    rs.reset();
+    auto again = resampleAll(rs, in, 1);
+    CHECK(again.size() == outv.size(), "resampler reset reproduces length");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 6. Headroom regression: clean direct-path IRs + default trim must not
+//    clip a loud sine (the v1 noise IRs + unity gain clipped ~50% of
+//    samples). Synthetic fractional-delay taps stand in for HRIRs.
+// ---------------------------------------------------------------------------
+static void testHeadroom() {
+  struct Delay { int l, r; float gl, gr; };
+  const Delay delays[HrtfBank::kSpeakers] = {
+      {8, 20, 1.0f, 0.7f},   {20, 8, 0.7f, 1.0f},  {12, 12, 0.85f, 0.85f},
+      {6, 32, 1.0f, 0.55f},  {32, 6, 0.55f, 1.0f}, {14, 26, 0.8f, 0.65f},
+      {26, 14, 0.65f, 0.8f}, {10, 22, 0.9f, 0.7f}, {22, 10, 0.7f, 0.9f},
+      {16, 28, 0.7f, 0.6f},  {28, 16, 0.6f, 0.7f}};
+  HrtfBank bank;
+  CHECK(bank.prepare(48000), "headroom prepare");
+  for (int s = 0; s < HrtfBank::kSpeakers; ++s) {
+    float irL[512] = {}, irR[512] = {};
+    irL[delays[s].l] = delays[s].gl;
+    irL[delays[s].l + 1] = delays[s].gl * 0.4f;
+    irR[delays[s].r] = delays[s].gr;
+    irR[delays[s].r + 1] = delays[s].gr * 0.4f;
+    bank.setSpeakerIr(s, irL, irR, 512, 48000);
+  }
+  float spk[kSpeakerCount][512];
+  float* ptrs[kSpeakerCount];
+  for (int s = 0; s < kSpeakerCount; ++s) ptrs[s] = spk[s];
+  static const int order[HrtfBank::kSpeakers] = {
+      kSpeakerFL, kSpeakerFR, kSpeakerC,  kSpeakerSL,  kSpeakerSR,
+      kSpeakerRL, kSpeakerRR,  kSpeakerTFL, kSpeakerTFR, kSpeakerTRL, kSpeakerTRR};
+  const float* hIn[HrtfBank::kSpeakers];
+  for (int s = 0; s < HrtfBank::kSpeakers; ++s) hIn[s] = ptrs[order[s]];
+
+  const int total = 48000;
+  float interleaved[512 * 2];
+  double peakTrimmed = 0;
+  // Mono 0.5-amplitude sine is the worst case for coherent summation.
+  for (int b = 0; b < total / 512; ++b) {
+    for (int i = 0; i < 512; ++i) {
+      float v = 0.5f * sinf(2 * M_PI * 1000.0f * (b * 512 + i) / 48000.0f);
+      interleaved[i * 2] = v;
+      interleaved[i * 2 + 1] = v;
+    }
+    upmixBlock(InputLayout::Stereo, interleaved, 2, 512, ptrs);
+    float oL[512], oR[512];
+    bank.processBlock(hIn, ptrs[kSpeakerLFE], oL, oR);
+    if (b >= 10) {  // settled
+      for (int i = 0; i < 512; ++i) {
+        peakTrimmed = std::max(peakTrimmed, (double)std::abs(oL[i] * 0.25f));
+        peakTrimmed = std::max(peakTrimmed, (double)std::abs(oR[i] * 0.25f));
+      }
+    }
+  }
+  printf("headroom: worst-case mono sine peak after 0.25 trim = %.3f\n", peakTrimmed);
+  CHECK(peakTrimmed < 1.0, "default trim keeps worst-case sine below clipping");
+}
+
+// ---------------------------------------------------------------------------
+// 7. Resampler long-stream stability + alias rejection (regressions found
+//    via on-device reports: variable pace and HF grain)
+// ---------------------------------------------------------------------------
+static void testResamplerLongStream() {
+  const int ch = 1, frames = 480000;  // 10 s
+  std::vector<float> in(frames);
+  for (int i = 0; i < frames; ++i)
+    in[i] = 0.8f * sinf(2 * M_PI * 440.0f * i / 48000.0f);
+  Resampler rs;
+  CHECK(rs.prepare(48000, 44100, ch), "long-stream prepare");
+  auto out = resampleAll(rs, in, ch);
+  printf("long-stream: outFrames=%zu (expect ~441000)\n", out.size());
+  CHECK(std::abs((int)out.size() - 441000) <= 2, "long-stream frame count exact");
+  double maxDev = 0;
+  for (int w = 0; w < 20; ++w) {
+    double f = zeroCrossFreq(out, ch, w * 22050, 22050, 44100);
+    maxDev = std::max(maxDev, std::abs(f - 440.0));
+  }
+  printf("long-stream: max window freq deviation = %.2f Hz\n", maxDev);
+  CHECK(maxDev <= 4.0, "no wow/flutter over long stream");
+}
+
+static void testResamplerAliasRejection() {
+  // 23.5 kHz tone is above the 44.1 kHz Nyquist (22.05 kHz): a good
+  // resampler rejects it; a short kernel aliases it in audibly
+  // (the previous 32-tap kernel measured only -17 dB residual).
+  const int ch = 1, frames = 48000;
+  std::vector<float> in(frames);
+  for (int i = 0; i < frames; ++i)
+    in[i] = 0.8f * sinf(2 * M_PI * 23500.0f * i / 48000.0f);
+  Resampler rs;
+  CHECK(rs.prepare(48000, 44100, ch), "alias prepare");
+  auto out = resampleAll(rs, in, ch);
+  double sum2 = 0;
+  int cnt = 0;
+  for (size_t i = out.size() / 4; i < out.size() / 2; ++i) {
+    sum2 += (double)out[i] * out[i];
+    ++cnt;
+  }
+  double rms = std::sqrt(sum2 / std::max(1, cnt));
+  double db = 20 * log10(rms / 0.566 + 1e-12);
+  printf("alias rejection: residual %.1f dB (must be < -45 dB)\n", db);
+  CHECK(db < -45.0, "deep alias rejection near output Nyquist");
+}
+
+int main() {
+  testConvolution();
+  testIrResampleAndLfe();
+  testUpmix();
+  testRingBuffer();
+  testResampler();
+  testResamplerLongStream();
+  testResamplerAliasRejection();
+  testHeadroom();
+  printf(failures ? "\n%d FAILURES\n" : "\nALL ENGINE CORE TESTS PASSED\n", failures);
+  return failures ? 1 : 0;
+}

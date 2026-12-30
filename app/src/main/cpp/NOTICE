@@ -1,0 +1,18 @@
+Vendored third-party sources in this directory
+------------------------------------------------
+
+dr_flac.h, dr_wav.h
+  From https://github.com/mackron/dr_libs (MIT / Unlicense dual license).
+  Single-header decoders: dr_flac streams local .flac files to float PCM,
+  dr_wav loads the bundled HRTF impulse-response WAVs from assets/.
+
+kiss_fft.{c,h}, kiss_fftr.{c,h}, kiss_fft_log.h, _kiss_fft_guts.h
+  KissFFT, https://github.com/mborgerding/kissfft
+  Copyright (c) 2003-2010 Mark Borgerding. BSD-3-Clause:
+  Redistribution and use in source and binary forms, with or without
+  modification, are permitted provided that the conditions in the
+  upstream COPYING file are met. Full text ships with the upstream
+  repository (LICENSES/BSD-3-Clause.txt).
+
+Google Oboe 1.9.0 is NOT vendored; it is fetched from Maven Central by
+Gradle (com.google.oboe:oboe:1.9.0) and linked through Prefab.
