@@ -48,6 +48,7 @@ app/
       Resampler.h                    polyphase sinc SRC (file rate -> native stream rate)
       SurroundConditioner.h          derived-channel decorrelation + band shaping
       SteeredUpmixer.h               diffuseness-steered stereo upmix
+      GeneratedRoomAmbience.h        generated room reflections (rears/heights)
       PeakLimiter.h                  look-ahead stereo bus limiter
       dr_flac.h  dr_wav.h            vendored single-header decoders (dr_libs)
       kiss_fft.{c,h} kiss_fftr.{c,h} vendored KissFFT (+ _kiss_fft_guts.h, kiss_fft_log.h)
@@ -79,24 +80,27 @@ Virtual layout (indices match `openatmos::Speaker`):
 `FL FR C LFE SL SR RL RR TFL TFR TRL TRR`, heights at ±30°/±150° azimuth,
 +45° elevation.
 
-- **Stereo 2.0:** diffuseness-steered upmix (`SteeredUpmixer.h`, v7) —
+- **Stereo 2.0:** diffuseness-steered upmix (`SteeredUpmixer.h`) —
   the strategy commercial upmixers use. FL/FR always carry the dry
   L/R untouched; the synthesised centre is a gentle 0.25×M anchor; no
   synthetic LFE. A 4-band analysis (300 Hz / 1.2 kHz / 4 kHz splits)
   estimates per-band diffuseness from interchannel correlation and
   level balance: direct sound (correlated or hard-panned, diffuse
-  ≈ 0) is held in the fronts (steer floor 0.30), while decorrelated,
-  level-balanced ambience (diffuse ≈ 1) opens the surrounds/heights
-  (steer to 1.15, presence-band side gain to 1.10×). Host-bench
-  measured vs the previous fixed mix: ~3× derived-channel energy on
-  diffuse/dense material, presence-band interaural correlation down
-  (0.43→0.37 dense-chorus test), per-ear band-power deviation vs dry
-  reduced (2.1→0.7 dB), loudness parity and transient envelope
-  unchanged, limiter still transparent. The conditioner still
-  band-shapes/decorrelates derived channels and gates them with the
-  surround mix. Mono and exotic counts fold to the fixed Mid/Side
-  upmix (0.62× side to SL/SR, 0.66× of that to RL/RR, mostly-side
-  heights, 0.25×M centre).
+  ≈ 0) is held near the fronts (steer floor 0.45), while
+  decorrelated, level-balanced ambience (diffuse ≈ 1) opens the
+  surrounds/heights (steer to 1.30, presence-band side gain to
+  1.30×). On top, a generated room layer (`GeneratedRoomAmbience.h`):
+  the mono front sum excites a damped feedback-comb/allpass network
+  (250 Hz–5 kHz band-limited) feeding only rears/heights — the
+  "room" real binaural renderers add, present even when the mix is
+  narrow. Bench vs the old fixed mix: derived energy ×3–5
+  (derived-energy fraction 0.30–0.37 on diffuse/dense material),
+  presence-band interaural correlation 0.43→0.34, per-ear band-power
+  deviation vs dry ≤1.4 dB, loudness parity within ±0.6 dB,
+  transient envelope correlation unchanged; the conditioner still
+  band-shapes/decorrelates derived channels, and both layers share
+  the Surround ON/OFF mix (native state read back into the UI).
+  Mono/exotic counts fold to the fixed Mid/Side upmix.
 - **5.1:** discrete FL/FR/C/LFE/SL/SR map 1:1; RL/RR derived at 0.30×
   from SL/SR; heights derived from fronts + centre.
 - **7.1:** full discrete bed; heights derived similarly.
