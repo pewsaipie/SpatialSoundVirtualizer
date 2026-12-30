@@ -1,21 +1,61 @@
 plugins {
     id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
 }
 
 android {
     namespace 'com.spatialvirtualizer'
     compileSdk 35
 
+    // Pinned so local builds and CI resolve the same native toolchain.
+    ndkVersion '27.0.12077973'
+
     defaultConfig {
         applicationId 'com.spatialvirtualizer'
         minSdk 29
         targetSdk 35
-        versionCode 1
-        versionName '0.1.0'
+        versionCode 2
+        versionName '0.2.0'
+
+        ndk {
+            abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64'
+        }
+
+        externalNativeBuild {
+            cmake {
+                // Oboe's Prefab package ships a static library built
+                // against the static C++ runtime.
+                arguments '-DANDROID_STL=c++_static'
+            }
+        }
+    }
+
+    // Prefab publishing is how the Oboe AAR exposes its CMake package.
+    buildFeatures {
+        prefab true
+    }
+
+    externalNativeBuild {
+        cmake {
+            path file('src/main/cpp/CMakeLists.txt')
+            version '3.22.1'
+        }
     }
 
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+}
+
+dependencies {
+    // Low-latency native audio output (Prefab AAR).
+    implementation 'com.google.oboe:oboe:1.9.0'
+
+    // ComponentActivity + ActivityResultContracts.OpenDocument (SAF picker).
+    implementation 'androidx.activity:activity-ktx:1.9.3'
 }

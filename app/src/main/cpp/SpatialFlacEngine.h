@@ -1,0 +1,166 @@
+#pragma once
+
+// SpatialEngine: owns the whole playback pipeline.
+//
+//   SAF fd --fdopen--> dr_flac (decode thread)
+//        --interleaved float frames--> SPSC ring buffer
+//        --Oboe onAudioReady (this class)--> adaptive upmix to 12
+//        planar speaker buffers --> HrtfBank (512-frame blocks)
+//        --> stereo float output via a staging FIFO that adapts the
+//            fixed convolution blocks to Oboe's variable callback sizes.
+//
+// Threading: the decode thread only touches dr_flac and the ring buffer
+// producer side. The audio callback only touches prepared buffers and
+// atomics. Everything that allocates runs on the control thread before
+// the stream starts (see AGENTS.md for the repo-wide contract).
+
+#include <android/asset_manager.h>
+#include <oboe/Oboe.h>
+
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+#include <memory>
+#include <thread>
+#include <vector>
+
+#include "HrtfBank.h"
+#include "RingBuffer.h"
+#include "SpeakerLayout.h"
+
+// dr_flac.h is included with declarations only; SpatialFlacEngine.cpp
+// (the sole includer of this header) defines DR_FLAC_IMPLEMENTATION /
+// DR_WAV_IMPLEMENTATION before including it, so the implementation is
+// compiled exactly once.
+#include "dr_flac.h"
+
+namespace spatial {
+
+class SpatialEngine : public oboe::AudioStreamCallback {
+ public:
+  SpatialEngine();
+  ~SpatialEngine() override;
+
+  SpatialEngine(const SpatialEngine&) = delete;
+  SpatialEngine& operator=(const SpatialEngine&) = delete;
+
+  // Control thread. Loads the 11 bundled HRTF WAVs from assets/hrtf/
+  // via AAssetManager + dr_wav. Falls back to identity IRs per speaker
+  // when an asset is missing, so playback never depends on the assets.
+  bool init(AAssetManager* assetManager);
+
+  // Control thread. Takes ownership of `fd` in all outcomes (closes it
+  // on failure, hands it to the decoder on success). Stops any current
+  // playback, opens the FLAC stream, prepares the convolver for the
+  // file's sample rate, opens the Oboe stream and starts decoding.
+  // The stream is left paused at frame 0; call play().
+  bool loadFile(int fd);
+
+  void play();
+  void pause();
+  void stop();  // pause + seek to 0
+
+  // Control thread. The seek is executed asynchronously by the decode
+  // thread; the audio callback resets its staging + convolver tails.
+  void seekToFrame(std::int64_t frame);
+
+  void setGain(float gain);  // clamped to [0, 2]
+
+  std::int64_t positionFrames() const {
+    return positionFrames_.load(std::memory_order_relaxed);
+  }
+  std::int64_t durationFrames() const { return durationFrames_; }
+  int channels() const { return channels_; }
+  int sampleRate() const { return sampleRate_; }
+  const char* layoutName() const { return layoutLabel(layout_); }
+  bool isPlaying() const { return playing_.load(std::memory_order_relaxed); }
+  bool isFinished() const { return finished_.load(std::memory_order_relaxed); }
+  bool hasFile() const { return flac_ != nullptr; }
+
+  void release();
+
+  // oboe::AudioStreamCallback -------------------------------------------------
+  oboe::DataCallbackResult onAudioReady(oboe::AudioStreamBase* stream,
+                                        void* audioData,
+                                        int32_t numFrames) override;
+  void onErrorBeforeRestart(oboe::AudioStreamBase* stream,
+                            oboe::Result error) override {
+    (void)stream;
+    (void)error;
+  }
+  void onErrorAfterRestart(oboe::AudioStreamBase* stream,
+                           oboe::Result error) override {
+    (void)stream;
+    (void)error;
+  }
+
+ private:
+  static constexpr std::size_t kRingFrames = 65536;  // ~1.4 s at 48 kHz
+  static constexpr std::size_t kDecodeChunkFrames = 2048;
+  static constexpr int kEofFlushBlocks = 2;  // let HRTF tails ring out
+
+  struct RawIr {
+    std::vector<float> left;
+    std::vector<float> right;
+    int sampleRate = 0;
+  };
+
+  bool loadHrtfAssets();
+  bool applyImpulseResponses(int rate);
+  bool openStream();
+  void closeStream();
+  void closeCurrentFile();
+  void decodeLoop();
+  // Audio thread. Produces one 512-frame stereo block into the staging
+  // buffers; returns false when the input is exhausted (after the EOF
+  // tail-flush blocks) so the callback can stop the stream.
+  bool processNextBlock();
+
+  static std::size_t flacRead(void* userData, void* bufferOut,
+                              std::size_t bytesToRead);
+  static drflac_bool32 flacSeek(void* userData, int offset,
+                                drflac_seek_origin origin);
+  static drflac_bool32 flacTell(void* userData, drflac_int64* cursor);
+
+  AAssetManager* assetManager_ = nullptr;
+  HrtfBank bank_;
+  std::array<RawIr, HrtfBank::kSpeakers> rawIrs_;
+  bool hrtfLoaded_ = false;
+
+  std::FILE* file_ = nullptr;
+  drflac* flac_ = nullptr;
+  int channels_ = 0;
+  int sampleRate_ = 0;
+  std::int64_t durationFrames_ = 0;
+  InputLayout layout_ = InputLayout::Mono;
+
+  SpscRingBuffer ring_;
+  std::thread decodeThread_;
+  std::shared_ptr<oboe::AudioStream> stream_;
+
+  std::atomic<bool> stopDecode_{false};
+  std::atomic<bool> decodeEof_{false};
+  std::atomic<bool> playing_{false};
+  std::atomic<bool> finished_{false};
+  std::atomic<std::int64_t> positionFrames_{0};
+  std::atomic<float> gain_{1.0f};
+  // Seek handshake: control thread sets pendingSeek_ + resetRequested_;
+  // the decode thread executes the dr_flac seek, the audio callback
+  // resets convolver/staging state when it next runs.
+  std::atomic<std::int64_t> pendingSeek_{-1};
+  std::atomic<std::int64_t> seekBaseFrame_{0};
+  std::atomic<bool> resetRequested_{false};
+
+  // Audio-thread-only staging (allocated on the control thread).
+  std::array<std::vector<float>, kSpeakerCount> speakerBuffers_;
+  float* speakerPtrs_[kSpeakerCount] = {};
+  const float* hrtfInputs_[HrtfBank::kSpeakers] = {};
+  std::array<float, HrtfBank::kBlockSize * 8> inputInterleaved_{};
+  std::array<float, HrtfBank::kBlockSize> stagingLeft_{};
+  std::array<float, HrtfBank::kBlockSize> stagingRight_{};
+  int stagingPos_ = HrtfBank::kBlockSize;  // audio thread only
+  int eofFlushBlocks_ = 0;                 // audio thread only
+};
+
+}  // namespace spatial

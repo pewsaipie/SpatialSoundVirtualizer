@@ -1,12 +1,16 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!--
+      No permissions: local .flac files are opened through the Storage
+      Access Framework picker (grant is per-URI, no storage permission),
+      and playback writes to the device's default audio output.
+      The former session-0 output-effect service (OutputEffectService)
+      was removed in the native-engine pivot; see docs/ARCHITECTURE.md.
+      -->
     <application
         android:allowBackup="false"
         android:label="Spatial Sound"
+        android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:usesCleartextTraffic="false">
         <activity
@@ -17,13 +21,5 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <service
-            android:name=".OutputEffectService"
-            android:exported="false"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Apply the user's selected audio preset to the device output mix" />
-        </service>
     </application>
 </manifest>

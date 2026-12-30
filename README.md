@@ -2,6 +2,8 @@
 
 OpenAtmos is an open-source spatial-audio engine project. This repository retains the existing Android output-effects prototype while introducing a decoupled, portable C++17 DSP core and desktop WAV testbench. Phase 1 is a development foundation; it does not claim calibrated HRTF quality or full production-ready multi-channel rendering.
 
+> **Android pivot (current):** the app is now a dedicated local FLAC player with a native C++ binaural engine — `dr_flac` decode from a Storage Access Framework file descriptor, adaptive stereo/5.1/7.1 upmixing into a virtual 7.1.4 layout, and 11-speaker overlap-add HRTF convolution (KissFFT) written to a low-latency Oboe stream. See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the audit, file tree, threading model, and Phase-1 limitations.
+
 ## Phase 1 layout
 
 ```text
@@ -13,7 +15,7 @@ dsp-core/src                     FFT convolver, upmixer, room, limiter, renderer
 desktop-cli                      WAV renderer and RTF benchmark
 tests                            convolution and allocation-contract tests
 scripts/download-hrtf.sh         downloads MIT KEMAR SOFA on demand
-app                              existing Android output-effects prototype (unchanged)
+app                              Android FLAC player (Kotlin UI + C++/Oboe engine; see docs/ARCHITECTURE.md)
 docs/PRODUCT_DESIGN.md           original Android app/product scope
 ```
 
