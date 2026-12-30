@@ -34,13 +34,6 @@ object NativeBridge {
 
     external fun nativeSeekToFrame(frame: Long)
 
-    /**
-     * Master output gain, clamped natively to [0, 1]. The engine
-     * defaults to a 0.22 trim (the 11-speaker mix sums ~+10..16 dB)
-     * and hard-bounds peaks with a soft limiter.
-     */
-    external fun nativeSetGain(gain: Float)
-
     /** Frames consumed by the audio callback so far. */
     external fun nativeGetPositionFrames(): Long
 

@@ -82,7 +82,7 @@ def i0(x):
     return total
 
 
-def fractional_delay_kernel(delay, half_len=16, beta=8.0):
+def fractional_delay_kernel(delay, half_len=32, beta=8.0):
     """Windowed-sinc fractional delay impulse response (512 taps)."""
     ir = [0.0] * FRAMES
     denom = i0(beta)

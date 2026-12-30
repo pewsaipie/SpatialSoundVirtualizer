@@ -46,6 +46,7 @@ app/
       SpeakerLayout.h                12-ch layout, detection, upmix matrices
       RingBuffer.h                   lock-free SPSC float FIFO
       Resampler.h                    polyphase sinc SRC (file rate -> native stream rate)
+      SurroundConditioner.h          derived-channel decorrelation + band shaping
       dr_flac.h  dr_wav.h            vendored single-header decoders (dr_libs)
       kiss_fft.{c,h} kiss_fftr.{c,h} vendored KissFFT (+ _kiss_fft_guts.h, kiss_fft_log.h)
       NOTICE                         third-party licences
@@ -64,7 +65,7 @@ OpenDocument picker (audio/flac, audio/x-flac, */*)
   -> pFlac->channels / sampleRate select layout (1/2/6/8 ch, else stereo fold)
 
 decode thread ──drflac──▶ Resampler(file Hz → native stream Hz)──▶ SpscRingBuffer
-Oboe callback ──▶ staging FIFO ──▶ 512-frame blocks ──▶ upmixBlock ──▶ HrtfBank
+Oboe callback ──▶ staging FIFO ──▶ 512-frame blocks ──▶ upmixBlock ──▶ SurroundConditioner ──▶ HrtfBank
 HrtfBank: 11× forward FFT + multiply-accumulate (pre-scaled HRTF spectra)
           + 2× inverse FFT + overlap-add; LFE added dry to both ears
         ──▶ stereo float32 ──▶ Oboe output stream (LowLatency, Exclusive)
@@ -84,6 +85,12 @@ Virtual layout (indices match `openatmos::Speaker`):
   from SL/SR; heights derived from fronts + centre.
 - **7.1:** full discrete bed; heights derived similarly.
 - **LFE always bypasses the HRTF** and is added equally to both ears.
+- **Derived-channel conditioning** (`SurroundConditioner.h`): synthesized
+  surrounds/heights are decorrelated with per-channel Schroeder allpasses,
+  heights are high-passed at 650 Hz and derived rears low-passed at
+  6 kHz. Instantaneous correlated copies comb-filter and sound grainy/
+  front-anchored; decorrelation is what makes the bed enveloping.
+  Discrete 7.1 channels are never conditioned.
 
 ### `HrtfBank` fast convolution
 
@@ -103,7 +110,7 @@ Virtual layout (indices match `openatmos::Speaker`):
 | --- | --- | --- |
 | Main (Kotlin) | Picker, UI, JNI control calls | Yes |
 | Decode | `dr_flac` reads → resample → ring-buffer writes; executes seeks | Yes (its own chunk buffers) |
-| Oboe callback | Ring reads, upmix, `HrtfBank`, staging copy | **No** |
+| Oboe callback | Ring reads, upmix, channel conditioning, `HrtfBank`, staging copy | **No** |
 
 Seeks cross threads through atomics: the control thread publishes a
 target frame + reset flag; the decode thread performs the `dr_flac`
@@ -128,17 +135,18 @@ missing, that speaker falls back to a dry identity tap.
 ## Phase-1 limitations / follow-ups
 
 - The Oboe stream opens at the device-native rate and the decode thread
-  resamples file→stream with a 128-tap Kaiser polyphase sinc (`Resampler.h`;
-  a 32-tap version measured only −17 dB alias rejection and audibly
-  aliased HF content into grain).
+  resamples file→stream with a 256-tap Kaiser polyphase sinc (`Resampler.h`,
+  phase-interpolated; measured alias rejection −113 dB — a 32-tap
+  version managed only −17 dB and audibly aliased HF content into grain).
   Forcing the file rate on exclusive/direct paths caused wrong-speed
   playback on hardware with a different native rate.
 - HRTF IRs are single-partition (≤512 taps ≈ 10.7 ms @ 48 kHz) — fine
   for direct-path HRIRs, not for long room responses.
 - Gain staging: 11-speaker coherent summation measures ~+10..16 dB, so
-  the engine defaults to a 0.22 trim (volume slider 0..1) and the
-  callback soft-limits above 0.88 (asymptote 1.0). No loudness
-  normalisation (LUFS) yet.
+  the engine applies a fixed 0.22 trim (no user volume control: demanding
+  more gain only drove the limiter harder, which read as grain at high
+  volume) and the callback soft-limits above 0.88 (asymptote 1.0). No
+  loudness normalisation (LUFS) yet.
 - Callback xruns (dropouts from CPU overruns or route clock drift)
   surface in the UI format line as `xruns N` for on-device diagnosis.
 - Playback stops with the activity (no foreground service / media

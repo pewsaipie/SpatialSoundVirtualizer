@@ -5,6 +5,7 @@
 #include "HrtfBank.h"
 #include "Resampler.h"
 #include "RingBuffer.h"
+#include "SurroundConditioner.h"
 #include "SpeakerLayout.h"
 
 #include <algorithm>
@@ -315,12 +316,12 @@ static void testHeadroom() {
     bank.processBlock(hIn, ptrs[kSpeakerLFE], oL, oR);
     if (b >= 10) {  // settled
       for (int i = 0; i < 512; ++i) {
-        peakTrimmed = std::max(peakTrimmed, (double)std::abs(oL[i] * 0.25f));
-        peakTrimmed = std::max(peakTrimmed, (double)std::abs(oR[i] * 0.25f));
+        peakTrimmed = std::max(peakTrimmed, (double)std::abs(oL[i] * 0.22f));
+        peakTrimmed = std::max(peakTrimmed, (double)std::abs(oR[i] * 0.22f));
       }
     }
   }
-  printf("headroom: worst-case mono sine peak after 0.25 trim = %.3f\n", peakTrimmed);
+  printf("headroom: worst-case mono sine peak after 0.22 trim = %.3f\n", peakTrimmed);
   CHECK(peakTrimmed < 1.0, "default trim keeps worst-case sine below clipping");
 }
 
@@ -353,8 +354,17 @@ static void testResamplerAliasRejection() {
   // (the previous 32-tap kernel measured only -17 dB residual).
   const int ch = 1, frames = 48000;
   std::vector<float> in(frames);
-  for (int i = 0; i < frames; ++i)
-    in[i] = 0.8f * sinf(2 * M_PI * 23500.0f * i / 48000.0f);
+  {
+    // Double-phase stimulus: float sinf() argument rounding alone
+    // floors the measurement near -57 dB and hides the true floor.
+    double ph = 0;
+    const double step = 2 * M_PI * 23500.0 / 48000.0;
+    for (int i = 0; i < frames; ++i) {
+      in[i] = (float)(0.8 * std::sin(ph));
+      ph += step;
+      if (ph > 4 * M_PI) ph -= 4 * M_PI;
+    }
+  }
   Resampler rs;
   CHECK(rs.prepare(48000, 44100, ch), "alias prepare");
   auto out = resampleAll(rs, in, ch);
@@ -366,8 +376,92 @@ static void testResamplerAliasRejection() {
   }
   double rms = std::sqrt(sum2 / std::max(1, cnt));
   double db = 20 * log10(rms / 0.566 + 1e-12);
-  printf("alias rejection: residual %.1f dB (must be < -45 dB)\n", db);
-  CHECK(db < -45.0, "deep alias rejection near output Nyquist");
+  printf("alias rejection: residual %.1f dB (must be < -80 dB)\n", db);
+  CHECK(db < -80.0, "deep alias rejection near output Nyquist");
+}
+
+// ---------------------------------------------------------------------------
+// 8. Surround conditioner: decorrelation of derived channels, height
+//    high-pass, rear low-pass, discrete-bed passthrough
+// ---------------------------------------------------------------------------
+static void testConditioner() {
+  SurroundConditioner cond;
+  CHECK(cond.prepare(48000), "conditioner prepare");
+  float spk[kSpeakerCount][512];
+  float* ptrs[kSpeakerCount];
+  for (int s = 0; s < kSpeakerCount; ++s) ptrs[s] = spk[s];
+
+  {
+    std::mt19937 rng(3);
+    std::uniform_real_distribution<float> unif(-0.8f, 0.8f);
+    std::vector<float> slOut, srOut;
+    for (int b = 0; b < 100; ++b) {
+      for (int i = 0; i < 512; ++i) {
+        float v = unif(rng);
+        spk[kSpeakerSL][i] = v;
+        spk[kSpeakerSR][i] = v;
+      }
+      cond.process(ptrs, InputLayout::Stereo, 512);
+      if (b >= 50) {
+        slOut.insert(slOut.end(), spk[kSpeakerSL], spk[kSpeakerSL] + 512);
+        srOut.insert(srOut.end(), spk[kSpeakerSR], spk[kSpeakerSR] + 512);
+      }
+    }
+    double peak = 0;
+    for (int lag = 0; lag <= 128; ++lag) {
+      double num = 0, da = 0, db = 0;
+      for (size_t i = 0; i + lag < slOut.size(); ++i) {
+        num += slOut[i] * srOut[i + lag];
+        da += slOut[i] * slOut[i];
+        db += srOut[i + lag] * srOut[i + lag];
+      }
+      peak = std::max(peak, std::abs(num / std::sqrt(da * db)));
+    }
+    printf("conditioner decorrelation peak |corr| = %.3f (was 1.0)\n", peak);
+    CHECK(peak < 0.45, "derived channels decorrelated");
+  }
+
+  auto sineRms = [&](int chIdx, double freq, InputLayout lay) {
+    cond.reset();
+    double s2 = 0;
+    int cnt = 0;
+    for (int b = 0; b < 200; ++b) {
+      for (int i = 0; i < 512; ++i)
+        spk[chIdx][i] = 0.8f * sinf(2 * M_PI * (float)freq * (b * 512 + i) / 48000.0f);
+      cond.process(ptrs, lay, 512);
+      if (b >= 180) {
+        for (int i = 0; i < 512; ++i) {
+          double v = spk[chIdx][i];
+          s2 += v * v;
+          ++cnt;
+        }
+      }
+    }
+    return std::sqrt(s2 / cnt);
+  };
+  double lf = sineRms(kSpeakerTFL, 100.0, InputLayout::Stereo);
+  double hf = sineRms(kSpeakerTFL, 3000.0, InputLayout::Stereo);
+  printf("conditioner height HP: 100Hz/3kHz RMS ratio = %.3f\n", lf / hf);
+  CHECK(lf / hf < 0.35, "height high-pass attenuates LF");
+  CHECK(hf > 0.48, "height high-pass preserves presence band");
+  double rHf = sineRms(kSpeakerRL, 12000.0, InputLayout::Stereo);
+  double rMid = sineRms(kSpeakerRL, 1000.0, InputLayout::Stereo);
+  printf("conditioner rear LP: 12kHz/1kHz RMS ratio = %.3f\n", rHf / rMid);
+  CHECK(rHf / rMid < 0.65, "rear low-pass attenuates HF");
+  CHECK(rMid > 0.48, "rear low-pass preserves mid band");
+
+  {
+    cond.reset();
+    float ref[512];
+    for (int i = 0; i < 512; ++i) {
+      ref[i] = 0.001f * i - 0.25f;
+      spk[kSpeakerFL][i] = ref[i];
+    }
+    cond.process(ptrs, InputLayout::Surround71, 512);
+    bool same = true;
+    for (int i = 0; i < 512; ++i) same &= (spk[kSpeakerFL][i] == ref[i]);
+    CHECK(same, "discrete FL untouched in 7.1 layout");
+  }
 }
 
 int main() {
@@ -379,6 +473,7 @@ int main() {
   testResamplerLongStream();
   testResamplerAliasRejection();
   testHeadroom();
+  testConditioner();
   printf(failures ? "\n%d FAILURES\n" : "\nALL ENGINE CORE TESTS PASSED\n", failures);
   return failures ? 1 : 0;
 }

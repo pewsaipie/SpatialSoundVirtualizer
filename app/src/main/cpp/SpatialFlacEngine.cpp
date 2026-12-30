@@ -82,6 +82,12 @@ bool loadAssetWav(AAssetManager* manager, const char* path, RawIrData* out) {
 }  // namespace
 
 namespace {
+// Fixed master trim: 11-speaker coherent summation measures roughly
+// +10..16 dB, so 0.22 puts unity loudness below the limiter knee.
+// (No user volume control by design: demanding more gain only drove
+// the limiter harder, which read as grain at high volume.)
+constexpr float kMasterGain = 0.22f;
+
 // Soft-knee limiter: linear below 0.88, asymptotic to 1.0 above it.
 // Bounds the coherent-summation peaks of the 11-speaker mix so the
 // float output never hard-clips at the device. Audio-thread safe:
@@ -241,6 +247,11 @@ bool SpatialEngine::loadFile(int fd) {
     closeCurrentFile();
     return false;
   }
+  if (!conditioner_.prepare(streamRate_)) {
+    LOGE("surround conditioner prepare failed");
+    closeCurrentFile();
+    return false;
+  }
 
   // Planar speaker staging, allocated here (control thread) and only
   // touched by the audio callback afterwards.
@@ -329,10 +340,6 @@ void SpatialEngine::seekToFrame(std::int64_t frame) {
   resetRequested_.store(true, std::memory_order_release);
   finished_.store(false, std::memory_order_relaxed);
   positionFrames_.store(frame, std::memory_order_relaxed);
-}
-
-void SpatialEngine::setGain(float gain) {
-  gain_.store(std::clamp(gain, 0.0f, 1.0f), std::memory_order_relaxed);
 }
 
 void SpatialEngine::release() { closeCurrentFile(); }
@@ -485,6 +492,7 @@ void SpatialEngine::decodeLoop() {
 bool SpatialEngine::processNextBlock() {
   if (resetRequested_.exchange(false, std::memory_order_acq_rel)) {
     bank_.reset();
+    conditioner_.reset();
     stagingPos_ = HrtfBank::kBlockSize;
     eofFlushBlocks_ = 0;
     positionFrames_.store(seekBaseFrame_.load(std::memory_order_relaxed),
@@ -516,6 +524,7 @@ bool SpatialEngine::processNextBlock() {
 
   upmixBlock(layout_, inputInterleaved_.data(), inChannels,
              HrtfBank::kBlockSize, speakerPtrs_);
+  conditioner_.process(speakerPtrs_, layout_, HrtfBank::kBlockSize);
   bank_.processBlock(hrtfInputs_, speakerPtrs_[kSpeakerLFE],
                      stagingLeft_.data(), stagingRight_.data());
   positionFrames_.fetch_add(HrtfBank::kBlockSize,
@@ -527,7 +536,7 @@ oboe::DataCallbackResult SpatialEngine::onAudioReady(
     oboe::AudioStream* stream, void* audioData, int32_t numFrames) {
   (void)stream;
   auto* out = static_cast<float*>(audioData);
-  const float gain = gain_.load(std::memory_order_relaxed);
+  const float gain = kMasterGain;
   int32_t done = 0;
 
   while (done < numFrames) {
@@ -622,15 +631,6 @@ Java_com_spatialvirtualizer_NativeBridge_nativeSeekToFrame(JNIEnv* env,
   (void)env;
   (void)thiz;
   if (engine() != nullptr) engine()->seekToFrame(static_cast<int64_t>(frame));
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_spatialvirtualizer_NativeBridge_nativeSetGain(JNIEnv* env,
-                                                       jobject thiz,
-                                                       jfloat gain) {
-  (void)env;
-  (void)thiz;
-  if (engine() != nullptr) engine()->setGain(static_cast<float>(gain));
 }
 
 extern "C" JNIEXPORT jlong JNICALL
