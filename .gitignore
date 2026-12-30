@@ -15,3 +15,6 @@ keystore.properties
 *.wav
 # ...except the bundled placeholder HRTF impulse responses shipped in the APK
 !app/src/main/assets/hrtf/*.wav
+
+# Debug APKs delivered out-of-band (CI builds upload them as artifacts)
+/artifacts/
