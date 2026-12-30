@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-debug-apk:
@@ -51,15 +51,3 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
-
-      # TEMPORARY (v10 delivery): commit the APK back to the branch so
-      # it can be fetched from the repo. Reverted immediately after.
-      - name: Publish APK to branch (temporary)
-        if: github.event_name == 'push'
-        run: |
-          cp app/build/outputs/apk/debug/app-debug.apk app-debug.apk
-          git config user.name "github-actions[bot]"
-          git config user.email "41898239+github-actions[bot]@users.noreply.github.com"
-          git add -f app-debug.apk
-          git commit -m "v10 debug APK [skip ci]"
-          git push origin HEAD:${{ github.ref_name }}
