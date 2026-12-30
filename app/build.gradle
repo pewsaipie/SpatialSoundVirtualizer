@@ -23,9 +23,10 @@ android {
 
         externalNativeBuild {
             cmake {
-                // Oboe's Prefab package ships a static library built
-                // against the static C++ runtime.
-                arguments '-DANDROID_STL=c++_static'
+                // Oboe's Prefab package is built against the shared C++
+                // runtime; a static STL fails CMake configuration with
+                // CXX1212 ("library requires a shared STL").
+                arguments '-DANDROID_STL=c++_shared'
             }
         }
     }
