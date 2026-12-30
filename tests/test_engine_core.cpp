@@ -4,7 +4,11 @@
 // upmix -> HrtfBank convolution -> trimmed stereo out.
 #include "HrtfBank.h"
 #include "Resampler.h"
+#include "PeakLimiter.h"
 #include "RingBuffer.h"
+#include "GeneratedRoomAmbience.h"
+#include "SteeredUpmixer.h"
+#include "SurroundConditioner.h"
 #include "SpeakerLayout.h"
 
 #include <algorithm>
@@ -124,9 +128,16 @@ static void testUpmix() {
   for (int i = 0; i < 512; ++i) { in[i * 2] = 1.f; in[i * 2 + 1] = -1.f; }
   upmixBlock(InputLayout::Stereo, in, 2, 512, ptrs);
   CHECK(std::abs(bufs[kSpeakerC][0]) < 1e-6, "stereo C silent for pure side");
-  CHECK(std::abs(bufs[kSpeakerSL][0] - 0.35f) < 1e-6, "stereo SL ambient");
-  CHECK(std::abs(bufs[kSpeakerSR][0] + 0.35f) < 1e-6, "stereo SR ambient");
+  CHECK(std::abs(bufs[kSpeakerSL][0] - 0.62f) < 1e-6, "stereo SL ambient");
+  CHECK(std::abs(bufs[kSpeakerSR][0] + 0.62f) < 1e-6, "stereo SR ambient");
   CHECK(bufs[kSpeakerTFL][0] > bufs[kSpeakerTFR][0], "height follows side");
+  CHECK(bufs[kSpeakerLFE][0] == 0.0f,
+        "stereo LFE silent (bass stays in fronts)");
+
+  for (int i = 0; i < 512; ++i) { in[i * 2] = 1.f; in[i * 2 + 1] = 1.f; }
+  upmixBlock(InputLayout::Stereo, in, 2, 512, ptrs);
+  CHECK(std::abs(bufs[kSpeakerC][0] - 0.70f) < 1e-6, "stereo C anchor (v9)");
+  CHECK(std::abs(bufs[kSpeakerSL][0]) < 1e-6, "stereo SL silent for pure mid");
 
   float in6[512 * 6];
   for (int i = 0; i < 512; ++i)
@@ -135,7 +146,7 @@ static void testUpmix() {
   CHECK(bufs[kSpeakerFL][0] == 1.f && bufs[kSpeakerC][0] == 3.f &&
             bufs[kSpeakerLFE][0] == 4.f && bufs[kSpeakerSR][0] == 6.f,
         "5.1 discrete map");
-  CHECK(std::abs(bufs[kSpeakerRL][0] - 5.f * 0.30f) < 1e-6, "5.1 derived rear");
+  CHECK(std::abs(bufs[kSpeakerRL][0] - 5.f * 0.34f) < 1e-6, "5.1 derived rear");
 
   float in8[512 * 8];
   for (int i = 0; i < 512; ++i)
@@ -315,12 +326,12 @@ static void testHeadroom() {
     bank.processBlock(hIn, ptrs[kSpeakerLFE], oL, oR);
     if (b >= 10) {  // settled
       for (int i = 0; i < 512; ++i) {
-        peakTrimmed = std::max(peakTrimmed, (double)std::abs(oL[i] * 0.25f));
-        peakTrimmed = std::max(peakTrimmed, (double)std::abs(oR[i] * 0.25f));
+        peakTrimmed = std::max(peakTrimmed, (double)std::abs(oL[i] * 0.48f));
+        peakTrimmed = std::max(peakTrimmed, (double)std::abs(oR[i] * 0.48f));
       }
     }
   }
-  printf("headroom: worst-case mono sine peak after 0.25 trim = %.3f\n", peakTrimmed);
+  printf("headroom: worst-case mono sine peak after 0.48 trim = %.3f\n", peakTrimmed);
   CHECK(peakTrimmed < 1.0, "default trim keeps worst-case sine below clipping");
 }
 
@@ -353,8 +364,17 @@ static void testResamplerAliasRejection() {
   // (the previous 32-tap kernel measured only -17 dB residual).
   const int ch = 1, frames = 48000;
   std::vector<float> in(frames);
-  for (int i = 0; i < frames; ++i)
-    in[i] = 0.8f * sinf(2 * M_PI * 23500.0f * i / 48000.0f);
+  {
+    // Double-phase stimulus: float sinf() argument rounding alone
+    // floors the measurement near -57 dB and hides the true floor.
+    double ph = 0;
+    const double step = 2 * M_PI * 23500.0 / 48000.0;
+    for (int i = 0; i < frames; ++i) {
+      in[i] = (float)(0.8 * std::sin(ph));
+      ph += step;
+      if (ph > 4 * M_PI) ph -= 4 * M_PI;
+    }
+  }
   Resampler rs;
   CHECK(rs.prepare(48000, 44100, ch), "alias prepare");
   auto out = resampleAll(rs, in, ch);
@@ -366,8 +386,452 @@ static void testResamplerAliasRejection() {
   }
   double rms = std::sqrt(sum2 / std::max(1, cnt));
   double db = 20 * log10(rms / 0.566 + 1e-12);
-  printf("alias rejection: residual %.1f dB (must be < -45 dB)\n", db);
-  CHECK(db < -45.0, "deep alias rejection near output Nyquist");
+  printf("alias rejection: residual %.1f dB (must be < -80 dB)\n", db);
+  CHECK(db < -80.0, "deep alias rejection near output Nyquist");
+}
+
+// ---------------------------------------------------------------------------
+// 8. Surround conditioner: decorrelation of derived channels, height
+//    high-pass, rear low-pass, discrete-bed passthrough
+// ---------------------------------------------------------------------------
+static void testConditioner() {
+  SurroundConditioner cond;
+  CHECK(cond.prepare(48000), "conditioner prepare");
+  float spk[kSpeakerCount][512];
+  float* ptrs[kSpeakerCount];
+  for (int s = 0; s < kSpeakerCount; ++s) ptrs[s] = spk[s];
+
+  {
+    std::mt19937 rng(3);
+    std::uniform_real_distribution<float> unif(-0.8f, 0.8f);
+    std::vector<float> slOut, srOut;
+    for (int b = 0; b < 100; ++b) {
+      for (int i = 0; i < 512; ++i) {
+        float v = unif(rng);
+        spk[kSpeakerSL][i] = v;
+        spk[kSpeakerSR][i] = v;
+      }
+      cond.process(ptrs, InputLayout::Stereo, 512);
+      if (b >= 50) {
+        slOut.insert(slOut.end(), spk[kSpeakerSL], spk[kSpeakerSL] + 512);
+        srOut.insert(srOut.end(), spk[kSpeakerSR], spk[kSpeakerSR] + 512);
+      }
+    }
+    double peak = 0;
+    for (int lag = 0; lag <= 128; ++lag) {
+      double num = 0, da = 0, db = 0;
+      for (size_t i = 0; i + lag < slOut.size(); ++i) {
+        num += slOut[i] * srOut[i + lag];
+        da += slOut[i] * slOut[i];
+        db += srOut[i + lag] * srOut[i + lag];
+      }
+      peak = std::max(peak, std::abs(num / std::sqrt(da * db)));
+    }
+    printf("conditioner decorrelation peak |corr| = %.3f (was 1.0)\n", peak);
+    CHECK(peak < 0.45, "derived channels decorrelated");
+  }
+
+  auto sineRms = [&](int chIdx, double freq, InputLayout lay) {
+    cond.reset();
+    double s2 = 0;
+    int cnt = 0;
+    for (int b = 0; b < 200; ++b) {
+      for (int i = 0; i < 512; ++i)
+        spk[chIdx][i] = 0.8f * sinf(2 * M_PI * (float)freq * (b * 512 + i) / 48000.0f);
+      cond.process(ptrs, lay, 512);
+      if (b >= 180) {
+        for (int i = 0; i < 512; ++i) {
+          double v = spk[chIdx][i];
+          s2 += v * v;
+          ++cnt;
+        }
+      }
+    }
+    return std::sqrt(s2 / cnt);
+  };
+  double lf = sineRms(kSpeakerTFL, 100.0, InputLayout::Stereo);
+  double hf = sineRms(kSpeakerTFL, 3000.0, InputLayout::Stereo);
+  printf("conditioner height HP: 100Hz/3kHz RMS ratio = %.3f\n", lf / hf);
+  CHECK(lf / hf < 0.35, "height high-pass attenuates LF");
+  CHECK(hf > 0.48, "height high-pass preserves presence band");
+  double rHf = sineRms(kSpeakerRL, 12000.0, InputLayout::Stereo);
+  double rMid = sineRms(kSpeakerRL, 1000.0, InputLayout::Stereo);
+  printf("conditioner rear LP: 12kHz/1kHz RMS ratio = %.3f\n", rHf / rMid);
+  CHECK(rHf / rMid < 0.65, "rear low-pass attenuates HF");
+  CHECK(rMid > 0.48, "rear low-pass preserves mid band");
+  double sLf = sineRms(kSpeakerSL, 100.0, InputLayout::Stereo);
+  double sHf = sineRms(kSpeakerSL, 3000.0, InputLayout::Stereo);
+  printf("conditioner side HP: 100Hz/3kHz RMS ratio = %.3f\n", sLf / sHf);
+  CHECK(sLf / sHf < 0.25, "side high-pass keeps bass in the fronts");
+  CHECK(sHf > 0.48, "side high-pass preserves presence band");
+
+  {
+    cond.reset();
+    float ref[512];
+    for (int i = 0; i < 512; ++i) {
+      ref[i] = 0.001f * i - 0.25f;
+      spk[kSpeakerFL][i] = ref[i];
+    }
+    cond.process(ptrs, InputLayout::Surround71, 512);
+    bool same = true;
+    for (int i = 0; i < 512; ++i) same &= (spk[kSpeakerFL][i] == ref[i]);
+    CHECK(same, "discrete FL untouched in 7.1 layout");
+  }
+
+  {
+    // Mix = 0 must silence every derived surround/height channel
+    // while leaving the fronts bit-untouched. The synthesised
+    // stereo centre stays (v9 measured-HRIR fill: without it the
+    // FL+FR ear sum dips ~9 dB near 1.3 kHz and OFF sounds hollow).
+    cond.reset();
+    cond.setMix(0.0f);
+    std::mt19937 rng(11);
+    std::uniform_real_distribution<float> unif(-0.8f, 0.8f);
+    float flRef[512];
+    float cRef[512];
+    for (int i = 0; i < 512; ++i) {
+      flRef[i] = unif(rng);
+      spk[kSpeakerFL][i] = flRef[i];
+      spk[kSpeakerFR][i] = unif(rng);
+      spk[kSpeakerC][i] = cRef[i] = unif(rng);
+      spk[kSpeakerSL][i] = unif(rng);
+      spk[kSpeakerSR][i] = unif(rng);
+      spk[kSpeakerRL][i] = unif(rng);
+      spk[kSpeakerRR][i] = unif(rng);
+      spk[kSpeakerTFL][i] = unif(rng);
+      spk[kSpeakerTRR][i] = unif(rng);
+    }
+    cond.process(ptrs, InputLayout::Stereo, 512);
+    bool frontsSame = true, derivedZero = true, centreSame = true;
+    for (int i = 0; i < 512; ++i) {
+      frontsSame &= (spk[kSpeakerFL][i] == flRef[i]);
+      centreSame &= (spk[kSpeakerC][i] == cRef[i]);
+      derivedZero &= (spk[kSpeakerSL][i] == 0.0f &&
+                      spk[kSpeakerSR][i] == 0.0f && spk[kSpeakerRL][i] == 0.0f &&
+                      spk[kSpeakerRR][i] == 0.0f && spk[kSpeakerTFL][i] == 0.0f &&
+                      spk[kSpeakerTRR][i] == 0.0f);
+    }
+    CHECK(frontsSame, "mix=0 leaves fronts untouched");
+    CHECK(derivedZero, "mix=0 silences derived channels");
+    CHECK(centreSame, "mix=0 keeps synth centre (measured-HRIR fill)");
+    cond.setMix(0.5f);
+    CHECK(std::abs(cond.mix() - 0.5f) < 1e-6, "mix getter");
+    cond.setMix(1.0f);
+  }
+
+  {
+    auto slRmsAtMix = [&](float m) {
+      cond.reset();
+      cond.setMix(m);
+      std::mt19937 rng(9);
+      std::uniform_real_distribution<float> unif(-0.8f, 0.8f);
+      double s2 = 0;
+      int cnt = 0;
+      for (int b = 0; b < 60; ++b) {
+        for (int i = 0; i < 512; ++i) spk[kSpeakerSL][i] = unif(rng);
+        cond.process(ptrs, InputLayout::Stereo, 512);
+        if (b >= 40) {
+          for (int i = 0; i < 512; ++i) {
+            double v = spk[kSpeakerSL][i];
+            s2 += v * v;
+            ++cnt;
+          }
+        }
+      }
+      cond.setMix(1.0f);
+      return std::sqrt(s2 / cnt);
+    };
+    double r1 = slRmsAtMix(1.0f);
+    double r05 = slRmsAtMix(0.5f);
+    printf("conditioner mix scaling: mix1=%.3f mix0.5=%.3f\n", r1, r05);
+    CHECK(std::abs(r05 - 0.5 * r1) < 0.01, "mix scales derived RMS linearly");
+  }
+}
+
+
+// ---------------------------------------------------------------------------
+// 9. Look-ahead peak limiter: unity below ceiling, ceiling held above,
+//    stereo-linked gain, releases back to unity
+// ---------------------------------------------------------------------------
+static void testPeakLimiter() {
+  PeakLimiter lim;
+  CHECK(lim.prepare(48000), "limiter prepare");
+  const int D = PeakLimiter::kDelaySamples;
+
+  {
+    lim.reset();
+    bool ok = true;
+    for (int i = 0; i < 4800; ++i) {
+      float v = 0.5f * sinf(2 * M_PI * 440.0f * i / 48000.0f);
+      float l = v, r = v;
+      lim.process(l, r);
+      float expect = (i >= D)
+          ? 0.5f * sinf(2 * M_PI * 440.0f * (i - D) / 48000.0f) : 0.0f;
+      ok &= std::abs(l - expect) < 1e-6 && std::abs(r - expect) < 1e-6;
+    }
+    CHECK(ok, "limiter unity + delay below ceiling");
+  }
+
+  {
+    lim.reset();
+    double peak = 0;
+    for (int i = 0; i < 9600; ++i) {
+      float v = i < 4800 ? 1.8f * sinf(2 * M_PI * 1000.0f * i / 48000.0f) : 0.0f;
+      float l = v, r = v;
+      lim.process(l, r);
+      peak = std::max(peak, (double)std::abs(l));
+    }
+    printf("limiter ceiling: 1.8-amp burst peak out = %.4f (ceiling %.2f)\n",
+           peak, (double)PeakLimiter::kCeiling);
+    CHECK(peak <= (double)PeakLimiter::kCeiling * 1.02, "limiter holds ceiling");
+    CHECK(peak > (double)PeakLimiter::kCeiling * 0.95,
+          "limiter passes loud signal at ceiling (not muted)");
+  }
+
+  {
+    lim.reset();
+    float l = 0, r = 0;
+    for (int i = 2400; i < 9600; ++i) {  // deep in burst, gain settled
+      l = 1.8f * sinf(2 * M_PI * 1000.0f * i / 48000.0f);
+      r = 0.25f * l;
+      lim.process(l, r);
+    }
+    CHECK(std::abs(r - 0.25f * l) < 1e-5, "limiter gain is stereo-linked");
+
+    bool recovered = false;
+    for (int i = 0; i < 48000; ++i) {
+      float v = 0.3f * sinf(2 * M_PI * 440.0f * i / 48000.0f);
+      float ll = v, rr = v;
+      lim.process(ll, rr);
+      if (i == 47999) recovered = lim.gain() > 0.98f;
+    }
+    CHECK(recovered, "limiter releases to unity after burst");
+  }
+}
+
+
+// ---------------------------------------------------------------------------
+// 10. Steered upmixer: fronts bit-passthrough, mono stays front, diffuse
+//     content opens surrounds, hard pan stays put, reset deterministic
+// ---------------------------------------------------------------------------
+static void testSteeredUpmix() {
+  SteeredUpmixer up;
+  CHECK(up.prepare(48000), "steered prepare");
+  float bufs[kSpeakerCount][512];
+  float* ptrs[kSpeakerCount];
+  for (int i = 0; i < kSpeakerCount; ++i) ptrs[i] = bufs[i];
+  float in[512 * 2];
+
+  auto runBlocks = [&](int blocks, int mode, std::mt19937& rng) {
+    std::uniform_real_distribution<float> unif(-0.7f, 0.7f);
+    double eFL = 0, eSL = 0, eSR = 0;
+    long n = 0;
+    for (int b = 0; b < blocks; ++b) {
+      for (int i = 0; i < 512; ++i) {
+        float l = 0, r = 0;
+        if (mode == 1) {
+          l = r = 0.5f * sinf(2 * M_PI * 440.0f * (b * 512 + i) / 48000.0f);
+        } else if (mode == 2) {
+          l = unif(rng); r = unif(rng);
+        } else if (mode == 3) {
+          l = unif(rng); r = 0.0f;
+        }
+        in[i * 2] = l; in[i * 2 + 1] = r;
+      }
+      up.process(in, 512, ptrs);
+      if (b >= blocks / 2) {
+        for (int i = 0; i < 512; ++i) {
+          eFL += (double)bufs[kSpeakerFL][i] * bufs[kSpeakerFL][i];
+          eSL += (double)bufs[kSpeakerSL][i] * bufs[kSpeakerSL][i];
+          eSR += (double)bufs[kSpeakerSR][i] * bufs[kSpeakerSR][i];
+          ++n;
+        }
+      }
+    }
+    return std::vector<double>{std::sqrt(eFL / n), std::sqrt(eSL / n),
+                               std::sqrt(eSR / n)};
+  };
+
+  {
+    up.reset();
+    std::mt19937 rng(5);
+    auto e = runBlocks(100, 0, rng);
+    CHECK(e[0] == 0.0 && e[1] == 0.0, "steered silent in -> silent out");
+  }
+  {
+    // Fronts are a bit-transparent passthrough; LFE silent.
+    up.reset();
+    std::mt19937 rng(3);
+    std::uniform_real_distribution<float> unif(-0.7f, 0.7f);
+    bool ok = true;
+    for (int b = 0; b < 20; ++b) {
+      for (int i = 0; i < 512; ++i) { in[i * 2] = unif(rng); in[i * 2 + 1] = unif(rng); }
+      up.process(in, 512, ptrs);
+      for (int i = 0; i < 512; ++i) {
+        ok &= (bufs[kSpeakerFL][i] == in[i * 2]) &&
+              (bufs[kSpeakerFR][i] == in[i * 2 + 1]) &&
+              (bufs[kSpeakerLFE][i] == 0.0f);
+      }
+    }
+    CHECK(ok, "steered fronts bit-exact passthrough, LFE silent");
+  }
+  {
+    up.reset();
+    std::mt19937 rng(5);
+    auto e = runBlocks(200, 1, rng);
+    CHECK(e[1] < 1e-6 && e[2] < 1e-6, "steered mono stays in fronts");
+    CHECK(e[0] > 0.3, "steered mono front level sane");
+  }
+  double slDiffuse = 0, slPanned = 0;
+  {
+    up.reset();
+    std::mt19937 rng(6);
+    auto e = runBlocks(400, 2, rng);
+    slDiffuse = e[1];
+    printf("steered diffuse: SL/FL RMS ratio = %.3f\n", e[1] / e[0]);
+    CHECK(e[1] / e[0] > 0.35, "steered diffuse opens surrounds");
+  }
+  {
+    up.reset();
+    std::mt19937 rng(6);
+    auto e = runBlocks(400, 3, rng);
+    slPanned = e[1];
+    printf("steered hard-pan: SL/FL RMS ratio = %.3f\n", e[1] / e[0]);
+    CHECK(e[1] / e[0] < 0.40, "steered hard pan stays in front");
+  }
+  printf("steered diffuse/panned SL ratio = %.2f\n",
+         slDiffuse / (slPanned + 1e-12));
+  CHECK(slDiffuse / (slPanned + 1e-12) > 1.8, "diffuseness steers surround level");
+  {
+    std::mt19937 rng(8);
+    std::uniform_real_distribution<float> unif(-0.7f, 0.7f);
+    float inCopy[512 * 2];
+    for (int i = 0; i < 512; ++i) { inCopy[i * 2] = unif(rng); inCopy[i * 2 + 1] = unif(rng); }
+    up.reset(); up.process(inCopy, 512, ptrs);
+    float snap[512];
+    for (int i = 0; i < 512; ++i) snap[i] = bufs[kSpeakerSL][i];
+    up.reset(); up.process(inCopy, 512, ptrs);
+    bool same = true;
+    for (int i = 0; i < 512; ++i) same &= (bufs[kSpeakerSL][i] == snap[i]);
+    CHECK(same, "steered reset is deterministic");
+  }
+}
+
+
+// ---------------------------------------------------------------------------
+// 11. Generated room ambience: silent in -> silent out, impulse tail
+//     decays but rings, mix=0 gates exactly, stable under loud noise
+// ---------------------------------------------------------------------------
+static void testAmbience() {
+  GeneratedRoomAmbience amb;
+  CHECK(amb.prepare(48000), "ambience prepare");
+  float bufs[kSpeakerCount][512] = {};
+  float* ptrs[kSpeakerCount];
+  for (int i = 0; i < kSpeakerCount; ++i) ptrs[i] = bufs[i];
+  const int tapIdx[6] = {kSpeakerRL, kSpeakerRR, kSpeakerTFL,
+                         kSpeakerTFR, kSpeakerTRL, kSpeakerTRR};
+  auto zeroTaps = [&]() {
+    for (int t = 0; t < 6; ++t)
+      for (int i = 0; i < 512; ++i) bufs[tapIdx[t]][i] = 0.0f;
+  };
+
+  {
+    amb.reset();
+    bool zero = true;
+    for (int b = 0; b < 10; ++b) {
+      zeroTaps();
+      amb.process(ptrs, 512);
+      for (int t = 0; t < 6; ++t)
+        for (int i = 0; i < 512; ++i) zero &= (bufs[tapIdx[t]][i] == 0.0f);
+    }
+    CHECK(zero, "ambience silent in -> silent out");
+  }
+
+  {
+    amb.reset();
+    amb.setMix(1.0f);
+    double blockE[24] = {};
+    double peak = 0;
+    for (int b = 0; b < 24; ++b) {
+      for (int i = 0; i < 512; ++i) {
+        float v = (b == 0 && i == 0) ? 1.0f : 0.0f;
+        bufs[kSpeakerFL][i] = v;
+        bufs[kSpeakerFR][i] = v;
+      }
+      zeroTaps();
+      amb.process(ptrs, 512);
+      for (int t = 0; t < 6; ++t)
+        for (int i = 0; i < 512; ++i) {
+          double v = bufs[tapIdx[t]][i];
+          blockE[b] += v * v;
+          peak = std::max(peak, std::abs(v));
+        }
+    }
+    printf("ambience tail: E[2]=%.5f E[20]=%.7f peak=%.3f\n",
+           blockE[2], blockE[20], peak);
+    CHECK(blockE[2] > 0.0, "ambience tail present after impulse");
+    CHECK(blockE[20] > 0.0 && blockE[20] < blockE[2] * 0.5,
+          "ambience tail decays");
+    CHECK(peak < 2.0 && peak > 0.01, "ambience impulse response bounded");
+  }
+
+  {
+    amb.reset();
+    amb.setMix(0.0f);
+    std::mt19937 rng(4);
+    std::uniform_real_distribution<float> unif(-1.0f, 1.0f);
+    for (int i = 0; i < 512; ++i) {
+      bufs[kSpeakerFL][i] = unif(rng);
+      bufs[kSpeakerFR][i] = unif(rng);
+    }
+    zeroTaps();
+    amb.process(ptrs, 512);
+    bool zero = true;
+    for (int t = 0; t < 6; ++t)
+      for (int i = 0; i < 512; ++i) zero &= (bufs[tapIdx[t]][i] == 0.0f);
+    CHECK(zero, "ambience mix=0 gates exactly");
+    amb.setMix(1.0f);
+  }
+
+  {
+    amb.reset();
+    std::mt19937 rng(4);
+    std::uniform_real_distribution<float> unif(-1.0f, 1.0f);
+    double peak = 0;
+    bool finite = true;
+    for (int b = 0; b < 140; ++b) {
+      for (int i = 0; i < 512; ++i) {
+        bufs[kSpeakerFL][i] = unif(rng);
+        bufs[kSpeakerFR][i] = unif(rng);
+      }
+      zeroTaps();
+      amb.process(ptrs, 512);
+      for (int t = 0; t < 6; ++t)
+        for (int i = 0; i < 512; ++i) {
+          float v = bufs[tapIdx[t]][i];
+          finite &= std::isfinite(v);
+          peak = std::max(peak, (double)std::abs(v));
+        }
+    }
+    printf("ambience loud-noise peak = %.3f\n", peak);
+    CHECK(finite && peak < 5.0, "ambience stable under loud noise");
+  }
+
+  {
+    std::mt19937 rng(8);
+    std::uniform_real_distribution<float> unif(-0.7f, 0.7f);
+    for (int i = 0; i < 512; ++i) {
+      bufs[kSpeakerFL][i] = unif(rng);
+      bufs[kSpeakerFR][i] = unif(rng);
+    }
+    amb.reset(); zeroTaps(); amb.process(ptrs, 512);
+    float snap[512];
+    for (int i = 0; i < 512; ++i) snap[i] = bufs[kSpeakerRL][i];
+    amb.reset(); zeroTaps(); amb.process(ptrs, 512);
+    bool same = true;
+    for (int i = 0; i < 512; ++i) same &= (bufs[kSpeakerRL][i] == snap[i]);
+    CHECK(same, "ambience reset is deterministic");
+  }
 }
 
 int main() {
@@ -379,6 +843,10 @@ int main() {
   testResamplerLongStream();
   testResamplerAliasRejection();
   testHeadroom();
+  testConditioner();
+  testPeakLimiter();
+  testSteeredUpmix();
+  testAmbience();
   printf(failures ? "\n%d FAILURES\n" : "\nALL ENGINE CORE TESTS PASSED\n", failures);
   return failures ? 1 : 0;
 }

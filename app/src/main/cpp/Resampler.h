@@ -23,10 +23,10 @@ namespace spatial {
 
 class Resampler {
  public:
-  static constexpr int kHalfLen = 64;           // taps per side
-  static constexpr int kTaps = 2 * kHalfLen;    // 128-tap kernel
+  static constexpr int kHalfLen = 128;          // taps per side
+  static constexpr int kTaps = 2 * kHalfLen;    // 256-tap kernel
   static constexpr int kPhases = 512;           // polyphase subdivisions
-  static constexpr double kKaiserBeta = 9.5;
+  static constexpr double kKaiserBeta = 10.5;
 
   bool prepare(int inputRate, int outputRate, int channels) {
     if (inputRate <= 0 || outputRate <= 0 || channels < 1) return false;
@@ -168,10 +168,20 @@ class Resampler {
   void produceOne(float* outFrame) {
     const long base = static_cast<long>(std::floor(readPos_));
     const double frac = readPos_ - static_cast<double>(base);
-    int phase = static_cast<int>(frac * kPhases);
+    const double phasePos = frac * kPhases;
+    int phase = static_cast<int>(phasePos);
     if (phase < 0) phase = 0;
     if (phase >= kPhases) phase = kPhases - 1;
-    const float* taps = &table_[static_cast<std::size_t>(phase) * kTaps];
+    const float rem = static_cast<float>(phasePos - phase);
+    const float* row0 = &table_[static_cast<std::size_t>(phase) * kTaps];
+    const float* row1 =
+        &table_[static_cast<std::size_t>((phase + 1) % kPhases) * kTaps];
+    // Interpolate between polyphase rows: effective phase resolution
+    // becomes kPhases^2. Without this, phase quantization alone caps
+    // alias rejection near -57 dB regardless of kernel length.
+    float taps[kTaps];
+    const float w0 = 1.0f - rem;
+    for (int j = 0; j < kTaps; ++j) taps[j] = row0[j] * w0 + row1[j] * rem;
     const long frames = static_cast<long>(bufferFrames());
     for (int ch = 0; ch < channels_; ++ch) {
       double acc = 0.0;

@@ -46,9 +46,38 @@ bool HrtfBank::prepare(int sampleRate) {
   return true;
 }
 
+namespace {
+
+// Kaiser window via the I0 Bessel series (IR preparation only; runs
+// once per load on a control thread, so cost is irrelevant).
+double irBesselI0(double x) {
+  double total = 1.0;
+  double term = 1.0;
+  const double xx = (x * x) / 4.0;
+  for (int k = 1; k < 40; ++k) {
+    term *= xx / (static_cast<double>(k) * static_cast<double>(k));
+    total += term;
+    if (term < 1e-15) break;
+  }
+  return total;
+}
+
+double irKaiserWindow(double beta, double i0beta, double r) {
+  if (r >= 1.0) return 0.0;
+  return irBesselI0(beta * std::sqrt(1.0 - r * r)) / i0beta;
+}
+
+}  // namespace
+
 void HrtfBank::computeSpectrum(const float* ir, int length, int irSampleRate,
                                kiss_fft_cpx* spectrumOut) {
-  // Resample (linear interpolation) + truncate to kMaxIrTaps taps.
+  // Resample with a windowed-sinc interpolator (Kaiser beta 8.6, 32
+  // taps in scaled units; anti-aliased when downsampling) and
+  // truncate to kMaxIrTaps taps. The previous linear interpolation
+  // aliased and dulled the IRs whenever the device rate differed
+  // from the 48 kHz asset rate — audible as grain. Each output tap
+  // is DC-normalised by its kernel weight sum, so DC gain stays
+  // exact even at the buffer edges.
   const int srcLength = std::max(0, length);
   std::fill(resampleBuffer_.begin(), resampleBuffer_.end(), 0.0f);
   if (ir != nullptr && srcLength > 0 && irSampleRate > 0 && sampleRate_ > 0) {
@@ -56,19 +85,36 @@ void HrtfBank::computeSpectrum(const float* ir, int length, int irSampleRate,
       const int n = std::min(srcLength, kMaxIrTaps);
       std::copy(ir, ir + n, resampleBuffer_.begin());
     } else {
-      const double ratio = static_cast<double>(irSampleRate) / sampleRate_;
+      const double ratio = static_cast<double>(irSampleRate) /
+                           static_cast<double>(sampleRate_);
+      const double fc = std::min(1.0, 1.0 / ratio);  // anti-alias scale
+      constexpr double kBeta = 8.6;
+      constexpr int kHalfLen = 16;  // scaled units
+      const double i0beta = irBesselI0(kBeta);
+      const double radius = kHalfLen / fc;  // source samples
+      constexpr double kPi = 3.14159265358979323846;
       for (int i = 0; i < kMaxIrTaps; ++i) {
         const double pos = i * ratio;
-        const int idx = static_cast<int>(pos);
-        if (idx >= srcLength - 1) {
-          resampleBuffer_[static_cast<std::size_t>(i)] =
-              (idx < srcLength) ? ir[idx] : 0.0f;
-          if (idx >= srcLength) break;
-          continue;
+        const int lo =
+            std::max(0, static_cast<int>(std::ceil(pos - radius)));
+        const int hi = std::min(
+            srcLength - 1, static_cast<int>(std::floor(pos + radius)));
+        if (lo > hi) break;
+        double sum = 0.0;
+        double wsum = 0.0;
+        for (int k = lo; k <= hi; ++k) {
+          const double t = (pos - k) * fc;
+          double s = (std::abs(t) < 1e-9)
+                         ? 1.0
+                         : std::sin(kPi * t) / (kPi * t);
+          s *= irKaiserWindow(kBeta, i0beta, std::abs(t) / kHalfLen);
+          sum += ir[k] * s;
+          wsum += s;
         }
-        const double frac = pos - idx;
-        resampleBuffer_[static_cast<std::size_t>(i)] = static_cast<float>(
-            ir[idx] * (1.0 - frac) + ir[idx + 1] * frac);
+        if (wsum != 0.0) {
+          resampleBuffer_[static_cast<std::size_t>(i)] =
+              static_cast<float>(sum / wsum);
+        }
       }
     }
   }

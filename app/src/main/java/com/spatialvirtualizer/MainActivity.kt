@@ -39,6 +39,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var totalTime: TextView
     private lateinit var seekBar: SeekBar
     private lateinit var playPauseButton: Button
+    private var surroundOn = true
     private lateinit var status: TextView
 
     private val pickFlac = registerForActivityResult(
@@ -200,6 +201,19 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        val surroundButton = Button(this).apply {
+            text = "Surround: ON"
+            setOnClickListener {
+                surroundOn = !surroundOn
+                text = if (surroundOn) "Surround: ON" else "Surround: OFF"
+                if (engineReady) NativeBridge.nativeSetSurroundEnabled(surroundOn)
+                val nativeOn = engineReady && NativeBridge.nativeGetSurroundEnabled()
+                setStatus(
+                    if (nativeOn) "Surround enhanced"
+                    else "Surround off — original stereo"
+                )
+            }
+        }
         val playParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         playParams.rightMargin = dp(8)
         controls.addView(playPauseButton, playParams)
@@ -207,35 +221,12 @@ class MainActivity : ComponentActivity() {
             stopButton,
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         )
+        controls.addView(
+            surroundButton,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
         controls.setPadding(0, dp(8), 0, dp(16))
         root.addView(controls)
-
-        val volumeLabel = TextView(this).apply {
-            text = "Volume"
-            textSize = 14f
-            setTextColor(0xFF55555D.toInt())
-        }
-        root.addView(volumeLabel)
-
-        val volumeBar = SeekBar(this).apply {
-            max = 100
-            // Engine default trim is 0.22 (11-speaker summation runs
-            // ~+10..16 dB hot); slider maps 0..1.0 onto that gain.
-            progress = 22
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onStartTrackingTouch(seekBar: SeekBar) {}
-                override fun onProgressChanged(
-                    seekBar: SeekBar, progress: Int, fromUser: Boolean
-                ) {
-                    if (fromUser && engineReady) {
-                        NativeBridge.nativeSetGain(progress / 100f)
-                    }
-                }
-
-                override fun onStopTrackingTouch(seekBar: SeekBar) {}
-            })
-        }
-        root.addView(volumeBar, matchWrap())
 
         status = TextView(this).apply {
             textSize = 14f

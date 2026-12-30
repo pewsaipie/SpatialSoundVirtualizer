@@ -98,19 +98,28 @@ inline void upmixBlock(InputLayout layout, const float* interleaved,
         }
         const float mid = (l + r) * 0.5f;
         const float side = (l - r) * 0.5f;
-        const float ambient = side * 0.35f;
+        // Transparency-first staging (v5): the fronts carry the dry
+        // recording untouched. The synthesised centre is only a gentle
+        // anchor (the phantom centre from FL/FR already images
+        // perfectly in headphones; a hot C combs against them). No
+        // synthetic LFE: the fronts already carry the bass, and a
+        // full-band mid copy routed direct-to-ear only adds harshness.
+        // Derived surrounds/heights are band-shaped by the
+        // SurroundConditioner, so they can run a little hotter in-band
+        // without muddying the front image.
+        const float ambient = side * 0.62f;
         fl[i] = l;
         fr[i] = r;
-        c[i] = mid * kInvSqrt2;
-        lfe[i] = mid * 0.08f;
+        c[i] = mid * 0.70f;
+        lfe[i] = 0.0f;
         sl[i] = ambient;
         sr[i] = -ambient;
-        rl[i] = ambient * 0.55f;
-        rr[i] = -ambient * 0.55f;
-        tfl[i] = (mid * 0.22f + side * 0.12f) * kInvSqrt2;
-        tfr[i] = (mid * 0.22f - side * 0.12f) * kInvSqrt2;
-        trl[i] = (mid * 0.16f + side * 0.10f) * kInvSqrt2;
-        trr[i] = (mid * 0.16f - side * 0.10f) * kInvSqrt2;
+        rl[i] = ambient * 0.66f;
+        rr[i] = -ambient * 0.66f;
+        tfl[i] = (mid * 0.12f + side * 0.17f) * kInvSqrt2;
+        tfr[i] = (mid * 0.12f - side * 0.17f) * kInvSqrt2;
+        trl[i] = (mid * 0.08f + side * 0.13f) * kInvSqrt2;
+        trr[i] = (mid * 0.08f - side * 0.13f) * kInvSqrt2;
       }
       break;
     }
@@ -125,10 +134,10 @@ inline void upmixBlock(InputLayout layout, const float* interleaved,
         lfe[i] = f[3];
         sl[i] = f[4];
         sr[i] = f[5];
-        rl[i] = f[4] * 0.30f;
-        rr[i] = f[5] * 0.30f;
-        tfl[i] = (f[0] * 0.30f + f[2] * 0.15f) * kInvSqrt2;
-        tfr[i] = (f[1] * 0.30f + f[2] * 0.15f) * kInvSqrt2;
+        rl[i] = f[4] * 0.34f;
+        rr[i] = f[5] * 0.34f;
+        tfl[i] = (f[0] * 0.26f + f[2] * 0.12f) * kInvSqrt2;
+        tfr[i] = (f[1] * 0.26f + f[2] * 0.12f) * kInvSqrt2;
         trl[i] = f[4] * 0.20f;
         trr[i] = f[5] * 0.20f;
       }
@@ -146,10 +155,10 @@ inline void upmixBlock(InputLayout layout, const float* interleaved,
         sr[i] = f[5];
         rl[i] = f[6];
         rr[i] = f[7];
-        tfl[i] = (f[0] * 0.30f + f[2] * 0.15f) * kInvSqrt2;
-        tfr[i] = (f[1] * 0.30f + f[2] * 0.15f) * kInvSqrt2;
-        trl[i] = (f[6] * 0.25f + f[4] * 0.10f) * kInvSqrt2;
-        trr[i] = (f[7] * 0.25f + f[5] * 0.10f) * kInvSqrt2;
+        tfl[i] = (f[0] * 0.26f + f[2] * 0.12f) * kInvSqrt2;
+        tfr[i] = (f[1] * 0.26f + f[2] * 0.12f) * kInvSqrt2;
+        trl[i] = (f[6] * 0.26f + f[4] * 0.10f) * kInvSqrt2;
+        trr[i] = (f[7] * 0.26f + f[5] * 0.10f) * kInvSqrt2;
       }
       break;
     }

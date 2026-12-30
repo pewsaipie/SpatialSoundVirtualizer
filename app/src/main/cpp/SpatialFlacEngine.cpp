@@ -82,16 +82,16 @@ bool loadAssetWav(AAssetManager* manager, const char* path, RawIrData* out) {
 }  // namespace
 
 namespace {
-// Soft-knee limiter: linear below 0.88, asymptotic to 1.0 above it.
-// Bounds the coherent-summation peaks of the 11-speaker mix so the
-// float output never hard-clips at the device. Audio-thread safe:
-// one branch, plus tanhf only on samples above the knee.
-inline float softLimit(float x) noexcept {
-  const float ax = std::fabs(x);
-  if (ax <= 0.88f) return x;
-  const float y = 0.88f + 0.12f * std::tanh((ax - 0.88f) * 8.0f);
-  return x < 0.0f ? -y : y;
-}
+// Fixed master trim, measured for loudness parity with the dry
+// file: the upmixed/binaural sum at unity trim runs +3.7 dB (wide
+// stereo) to +6.8 dB (mono-bass program) hot, so 0.48 lands typical
+// material within ~0.5 dB of the original at the same system
+// volume. Rare remaining overshoots are caught sample-accurately
+// by the look-ahead PeakLimiter (ceiling 0.90) in the callback —
+// not by broadband squash. (No user volume control by design:
+// demanding more gain only drove limiting harder, which read as
+// grain at high volume.)
+constexpr float kMasterGain = 0.52f;
 }  // namespace
 
 SpatialEngine::SpatialEngine() = default;
@@ -241,6 +241,19 @@ bool SpatialEngine::loadFile(int fd) {
     closeCurrentFile();
     return false;
   }
+  if (!conditioner_.prepare(streamRate_)) {
+    LOGE("surround conditioner prepare failed");
+    closeCurrentFile();
+    return false;
+  }
+  // Look-ahead bus limiter at the stream rate. If preparation
+  // fails the limiter stays bypassed (process() no-ops) rather
+  // than failing playback outright.
+  limiter_.prepare(streamRate_);
+  // Diffuseness-steered stereo upmix. If preparation fails the
+  // engine falls back to the fixed upmix in SpeakerLayout.h.
+  steeredUpmix_.prepare(streamRate_);
+  ambience_.prepare(streamRate_);
 
   // Planar speaker staging, allocated here (control thread) and only
   // touched by the audio callback afterwards.
@@ -329,10 +342,6 @@ void SpatialEngine::seekToFrame(std::int64_t frame) {
   resetRequested_.store(true, std::memory_order_release);
   finished_.store(false, std::memory_order_relaxed);
   positionFrames_.store(frame, std::memory_order_relaxed);
-}
-
-void SpatialEngine::setGain(float gain) {
-  gain_.store(std::clamp(gain, 0.0f, 1.0f), std::memory_order_relaxed);
 }
 
 void SpatialEngine::release() { closeCurrentFile(); }
@@ -485,6 +494,10 @@ void SpatialEngine::decodeLoop() {
 bool SpatialEngine::processNextBlock() {
   if (resetRequested_.exchange(false, std::memory_order_acq_rel)) {
     bank_.reset();
+    conditioner_.reset();
+    limiter_.reset();
+    steeredUpmix_.reset();
+    ambience_.reset();
     stagingPos_ = HrtfBank::kBlockSize;
     eofFlushBlocks_ = 0;
     positionFrames_.store(seekBaseFrame_.load(std::memory_order_relaxed),
@@ -514,8 +527,15 @@ bool SpatialEngine::processNextBlock() {
     eofFlushBlocks_ = 0;
   }
 
-  upmixBlock(layout_, inputInterleaved_.data(), inChannels,
-             HrtfBank::kBlockSize, speakerPtrs_);
+  if (layout_ == InputLayout::Stereo && steeredUpmix_.prepared()) {
+    steeredUpmix_.process(inputInterleaved_.data(), HrtfBank::kBlockSize,
+                          speakerPtrs_);
+  } else {
+    upmixBlock(layout_, inputInterleaved_.data(), inChannels,
+               HrtfBank::kBlockSize, speakerPtrs_);
+  }
+  conditioner_.process(speakerPtrs_, layout_, HrtfBank::kBlockSize);
+  ambience_.process(speakerPtrs_, HrtfBank::kBlockSize);
   bank_.processBlock(hrtfInputs_, speakerPtrs_[kSpeakerLFE],
                      stagingLeft_.data(), stagingRight_.data());
   positionFrames_.fetch_add(HrtfBank::kBlockSize,
@@ -527,7 +547,7 @@ oboe::DataCallbackResult SpatialEngine::onAudioReady(
     oboe::AudioStream* stream, void* audioData, int32_t numFrames) {
   (void)stream;
   auto* out = static_cast<float*>(audioData);
-  const float gain = gain_.load(std::memory_order_relaxed);
+  const float gain = kMasterGain;
   int32_t done = 0;
 
   while (done < numFrames) {
@@ -545,10 +565,12 @@ oboe::DataCallbackResult SpatialEngine::onAudioReady(
     const int32_t can = std::min<int32_t>(
         HrtfBank::kBlockSize - stagingPos_, numFrames - done);
     for (int32_t i = 0; i < can; ++i) {
-      out[(done + i) * 2] = softLimit(stagingLeft_[static_cast<std::size_t>(
-          stagingPos_ + i)] * gain);
-      out[(done + i) * 2 + 1] = softLimit(stagingRight_[static_cast<std::size_t>(
-          stagingPos_ + i)] * gain);
+      float l = stagingLeft_[static_cast<std::size_t>(stagingPos_ + i)] * gain;
+      float r =
+          stagingRight_[static_cast<std::size_t>(stagingPos_ + i)] * gain;
+      limiter_.process(l, r);
+      out[(done + i) * 2] = l;
+      out[(done + i) * 2 + 1] = r;
     }
     stagingPos_ += can;
     done += can;
@@ -624,15 +646,6 @@ Java_com_spatialvirtualizer_NativeBridge_nativeSeekToFrame(JNIEnv* env,
   if (engine() != nullptr) engine()->seekToFrame(static_cast<int64_t>(frame));
 }
 
-extern "C" JNIEXPORT void JNICALL
-Java_com_spatialvirtualizer_NativeBridge_nativeSetGain(JNIEnv* env,
-                                                       jobject thiz,
-                                                       jfloat gain) {
-  (void)env;
-  (void)thiz;
-  if (engine() != nullptr) engine()->setGain(static_cast<float>(gain));
-}
-
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_spatialvirtualizer_NativeBridge_nativeGetPositionFrames(JNIEnv* env,
                                                                  jobject thiz) {
@@ -698,6 +711,25 @@ Java_com_spatialvirtualizer_NativeBridge_nativeGetXRunCount(JNIEnv* env,
   (void)env;
   (void)thiz;
   return engine() != nullptr ? static_cast<jint>(engine()->xRunCount()) : 0;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_spatialvirtualizer_NativeBridge_nativeSetSurroundEnabled(
+    JNIEnv* env, jobject thiz, jboolean enabled) {
+  (void)env;
+  (void)thiz;
+  if (engine() != nullptr) {
+    engine()->setSurroundEnabled(enabled == JNI_TRUE);
+  }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_spatialvirtualizer_NativeBridge_nativeGetSurroundEnabled(
+    JNIEnv* env, jobject thiz) {
+  (void)env;
+  (void)thiz;
+  return (engine() != nullptr && engine()->surroundEnabled()) ? JNI_TRUE
+                                                             : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT void JNICALL

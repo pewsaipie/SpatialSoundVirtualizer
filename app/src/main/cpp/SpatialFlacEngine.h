@@ -27,6 +27,10 @@
 
 #include "HrtfBank.h"
 #include "Resampler.h"
+#include "PeakLimiter.h"
+#include "GeneratedRoomAmbience.h"
+#include "SteeredUpmixer.h"
+#include "SurroundConditioner.h"
 #include "RingBuffer.h"
 #include "SpeakerLayout.h"
 
@@ -62,11 +66,20 @@ class SpatialEngine : public oboe::AudioStreamCallback {
   void pause();
   void stop();  // pause + seek to 0
 
+  // Surround on/off (control thread): scales the derived
+  // ambience/height channels (and, for stereo inputs, the synthesised
+  // centre). Off leaves the front bed playing through the near-flat
+  // front HRIRs — a transparent A/B against the dry file.
+  void setSurroundEnabled(bool enabled) {
+    conditioner_.setMix(enabled ? 1.0f : 0.0f);
+    ambience_.setMix(enabled ? 1.0f : 0.0f);
+  }
+  bool surroundEnabled() const { return conditioner_.mix() > 0.5f; }
+
   // Control thread. The seek is executed asynchronously by the decode
   // thread; the audio callback resets its staging + convolver tails.
   void seekToFrame(std::int64_t frame);
 
-  void setGain(float gain);  // clamped to [0, 1]
 
   std::int64_t positionFrames() const {
     return positionFrames_.load(std::memory_order_relaxed);
@@ -127,6 +140,10 @@ class SpatialEngine : public oboe::AudioStreamCallback {
 
   AAssetManager* assetManager_ = nullptr;
   HrtfBank bank_;
+  SurroundConditioner conditioner_;  // derived-channel decorrelation
+  PeakLimiter limiter_;            // look-ahead bus limiter (post-trim)
+  SteeredUpmixer steeredUpmix_;    // diffuseness-steered stereo upmix
+  GeneratedRoomAmbience ambience_;  // generated room reflections
   std::array<RawIr, HrtfBank::kSpeakers> rawIrs_;
   bool hrtfLoaded_ = false;
 
@@ -149,10 +166,6 @@ class SpatialEngine : public oboe::AudioStreamCallback {
   std::atomic<bool> playing_{false};
   std::atomic<bool> finished_{false};
   std::atomic<std::int64_t> positionFrames_{0};
-  // Default trim 0.22: the 11-speaker coherent summation measures
-  // roughly +10..16 dB before limiting, so unity loudness sits well
-  // below a UI gain of 1.0. The callback soft-limiter bounds peaks.
-  std::atomic<float> gain_{0.22f};
   // Seek handshake: control thread sets pendingSeek_ + resetRequested_;
   // the decode thread executes the dr_flac seek, the audio callback
   // resets convolver/staging state when it next runs.
