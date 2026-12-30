@@ -4,6 +4,8 @@
 
 #include "SpatialFlacEngine.h"
 
+#include "LossyProfile.h"
+
 #include "dr_wav.h"
 
 #include <jni.h>
@@ -14,6 +16,10 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <media/NdkMediaCodec.h>
+#include <media/NdkMediaExtractor.h>
+#include <media/NdkMediaFormat.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <utility>
 
@@ -187,33 +193,48 @@ bool SpatialEngine::loadFile(int fd) {
   closeCurrentFile();
   if (fd < 0) return false;
 
-  file_ = fdopen(fd, "rb");
-  if (file_ == nullptr) {
-    ::close(fd);
-    LOGE("fdopen failed for fd %d", fd);
-    return false;
-  }
-  // Large stdio buffer: SAF providers can be slow to service many
-  // small reads; one 256 KiB buffer keeps the decode thread ahead of
-  // the ring buffer and avoids audible pacing stalls.
-  std::setvbuf(file_, nullptr, _IOFBF, 262144);
-  flac_ = drflac_open(&SpatialEngine::flacRead, &SpatialEngine::flacSeek,
-                      &SpatialEngine::flacTell, file_, nullptr);
-  if (flac_ == nullptr) {
-    LOGE("drflac_open failed (not a FLAC stream?)");
-    std::fclose(file_);
-    file_ = nullptr;
-    return false;
-  }
-
-  channels_ = static_cast<int>(flac_->channels);
-  fileSampleRate_ = static_cast<int>(flac_->sampleRate);
-  fileDurationFrames_ = static_cast<std::int64_t>(flac_->totalPCMFrameCount);
-  layout_ = detectLayout(channels_);
-  if (fileSampleRate_ <= 0 || channels_ < 1) {
-    LOGE("FLAC header invalid: %d ch @ %d Hz", channels_, fileSampleRate_);
-    closeCurrentFile();
-    return false;
+  // Sniff the container: FLAC keeps the proven dr_flac path
+  // bit-identical; everything else (MP3/AAC/Opus/WebM/M4A) goes
+  // through MediaCodec. If the fd cannot be peeked (non-seekable
+  // provider), fall back to the FLAC attempt exactly as before.
+  uint8_t magic[16] = {};
+  const ssize_t sniffed = ::pread(fd, magic, sizeof(magic), 0);
+  const ContainerKind kind =
+      sniffed > 0 ? sniffContainer(magic, (std::size_t)sniffed)
+                  : ContainerKind::Unknown;
+  const bool useCodec = sniffed > 0 && kind != ContainerKind::Flac;
+  if (useCodec) {
+    if (!openWithMediaCodec(fd)) return false;
+  } else {
+    file_ = fdopen(fd, "rb");
+    if (file_ == nullptr) {
+      ::close(fd);
+      LOGE("fdopen failed for fd %d", fd);
+      return false;
+    }
+    // Large stdio buffer: SAF providers can be slow to service many
+    // small reads; one 256 KiB buffer keeps the decode thread ahead
+    // of the ring buffer and avoids audible pacing stalls.
+    std::setvbuf(file_, nullptr, _IOFBF, 262144);
+    flac_ = drflac_open(&SpatialEngine::flacRead, &SpatialEngine::flacSeek,
+                        &SpatialEngine::flacTell, file_, nullptr);
+    if (flac_ == nullptr) {
+      LOGE("drflac_open failed (not a FLAC stream?)");
+      std::fclose(file_);
+      file_ = nullptr;
+      return false;
+    }
+    channels_ = static_cast<int>(flac_->channels);
+    fileSampleRate_ = static_cast<int>(flac_->sampleRate);
+    fileDurationFrames_ =
+        static_cast<std::int64_t>(flac_->totalPCMFrameCount);
+    layout_ = detectLayout(channels_);
+    if (fileSampleRate_ <= 0 || channels_ < 1) {
+      LOGE("FLAC header invalid: %d ch @ %d Hz", channels_,
+           fileSampleRate_);
+      closeCurrentFile();
+      return false;
+    }
   }
 
   if (!ring_.init(kRingFrames, channels_)) {
@@ -254,6 +275,7 @@ bool SpatialEngine::loadFile(int fd) {
   // engine falls back to the fixed upmix in SpeakerLayout.h.
   steeredUpmix_.prepare(streamRate_);
   ambience_.prepare(streamRate_);
+  applySurroundState();  // codec-aware dose for this file (1.0 = FLAC)
 
   // Planar speaker staging, allocated here (control thread) and only
   // touched by the audio callback afterwards.
@@ -277,7 +299,8 @@ bool SpatialEngine::loadFile(int fd) {
   eofFlushBlocks_ = 0;
   positionFrames_.store(0, std::memory_order_relaxed);
 
-  LOGI("opened FLAC: %d ch @ %d Hz -> stream %d Hz, layout %s, frames %lld",
+  LOGI("opened file (%s): %d ch @ %d Hz -> stream %d Hz, layout %s, frames %lld",
+       flac_ != nullptr ? "flac" : "mediacodec",
        channels_, fileSampleRate_, streamRate_, layoutLabel(layout_),
        static_cast<long long>(fileDurationFrames_));
   stopDecode_.store(false, std::memory_order_relaxed);
@@ -291,7 +314,7 @@ bool SpatialEngine::loadFile(int fd) {
 // ---------------------------------------------------------------------------
 
 void SpatialEngine::play() {
-  if (flac_ == nullptr) return;
+  if (!hasFile()) return;
   const bool wasFinished = finished_.load(std::memory_order_relaxed);
   if (wasFinished) {
     seekToFrame(0);
@@ -323,7 +346,7 @@ void SpatialEngine::stop() {
 }
 
 void SpatialEngine::seekToFrame(std::int64_t frame) {
-  if (flac_ == nullptr) return;
+  if (!hasFile()) return;
   // `frame` arrives in stream-rate frames (UI domain); the decode
   // thread seeks dr_flac in file-rate frames, so convert here.
   frame = std::max<std::int64_t>(0, frame);
@@ -397,6 +420,7 @@ void SpatialEngine::closeCurrentFile() {
     drflac_close(flac_);
     flac_ = nullptr;
   }
+  closeDecoder();
   if (file_ != nullptr) {
     std::fclose(file_);
     file_ = nullptr;
@@ -419,7 +443,7 @@ void SpatialEngine::closeCurrentFile() {
 // Decode thread (producer)
 // ---------------------------------------------------------------------------
 
-void SpatialEngine::decodeLoop() {
+void SpatialEngine::decodeLoopFlac() {
   const int ch = std::max(1, channels_);
   const int inRate = std::max(1, fileSampleRate_);
   const int outRate = std::max(1, streamRate_);
@@ -459,6 +483,7 @@ void SpatialEngine::decodeLoop() {
       finished_.store(false, std::memory_order_relaxed);
     }
 
+
     const drflac_uint64 got = drflac_read_pcm_frames_f32(
         flac_, kDecodeChunkFrames, chunk.data());
     if (got == 0) {
@@ -487,6 +512,409 @@ void SpatialEngine::decodeLoop() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// MediaCodec path (MP3 / AAC / Opus / WebM / M4A): the decode thread
+// pulls compressed samples, decodes to float PCM, and reuses the
+// exact resample + ring + writeFully machinery of the FLAC path.
+// All NDK objects are owned here; the header only carries void*.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+AMediaCodec* asCodec(void* p) { return static_cast<AMediaCodec*>(p); }
+AMediaExtractor* asExtractor(void* p) {
+  return static_cast<AMediaExtractor*>(p);
+}
+
+// Minimal MPEG layer tables for MediaExtractor bitrate estimation
+// per-track when the format reports none (MP3 files often lack it).
+const int kMpeg1Layer3Bitrates[16] = {
+    0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0};
+const int kMpeg2Layer3Bitrates[16] = {
+    0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0};
+
+// Estimates the audio bitrate of an MP3 stream from 4 KB of file
+// data (first frame header), used only for the lossy dose tiers.
+int estimateMp3Bitrate(const uint8_t* data, std::size_t size) noexcept {
+  for (std::size_t i = 0; i + 1 < size; ++i) {
+    if (data[i] != 0xFF || (data[i + 1] & 0xE0) != 0xE0) continue;
+    // MPEG-1 Layer III only (covers essentially all consumer MP3s,
+    // including YouTube Music downloads); MPEG-2/2.5 shares the
+    // table selection below via the version bits.
+    const bool l3 = ((data[i + 1] >> 1) & 0x3) == 1;
+    if (!l3) continue;
+    const int version = (data[i + 1] >> 3) & 0x3;  // 3=MPEG1, 2, 0=MPEG2.5
+    const int brIndex = (data[i + 2] >> 4) & 0xF;
+    if (brIndex < 1 || brIndex > 14) continue;
+    const int bps = (version == 3 ? kMpeg1Layer3Bitrates[brIndex]
+                                  : kMpeg2Layer3Bitrates[brIndex]) *
+                    1000;
+    if (bps > 0) return bps;
+    break;
+  }
+  return 0;
+}
+
+std::int64_t durationUsToFrames(std::int64_t us, int rate) noexcept {
+  if (rate <= 0) return 0;
+  return us * rate / 1000000;
+}
+
+void deleteMediaFormat(AMediaFormat* format) noexcept {
+  if (format != nullptr) AMediaFormat_delete(format);
+}
+
+void stopAndDeleteCodec(AMediaCodec* codec) noexcept {
+  if (codec == nullptr) return;
+  AMediaCodec_stop(codec);
+  AMediaCodec_delete(codec);
+}
+
+}  // namespace
+
+bool SpatialEngine::openWithMediaCodec(int fd) {
+  struct stat st {};
+  const bool sized = ::fstat(fd, &st) == 0;
+  auto* extractor = AMediaExtractor_new();
+  if (extractor == nullptr) return false;
+  media_status_t status =
+      AMediaExtractor_setDataSourceFd(extractor, fd, 0,
+                                      sized ? st.st_size : INT64_MAX);
+  if (status != AMEDIA_OK) {
+    LOGE("AMediaExtractor_setDataSourceFd failed: %d", (int)status);
+    AMediaExtractor_delete(extractor);
+    ::close(fd);
+    return false;
+  }
+  const int trackCount = AMediaExtractor_getTrackCount(extractor);
+  int trackIndex = -1;
+  AMediaFormat* trackFormat = nullptr;
+  for (int i = 0; i < trackCount; ++i) {
+    AMediaFormat* fmt = AMediaExtractor_getTrackFormat(extractor, i);
+    if (fmt == nullptr) continue;
+    const char* mime = nullptr;
+    AMediaFormat_getString(fmt, AMEDIAFORMAT_KEY_MIME, &mime);
+    if (mime != nullptr && std::strncmp(mime, "audio/", 6) == 0) {
+      trackIndex = i;
+      trackFormat = fmt;
+      break;
+    }
+    deleteMediaFormat(fmt);
+  }
+  if (trackIndex < 0 || trackFormat == nullptr) {
+    LOGE("no audio track found");
+    if (trackFormat != nullptr) deleteMediaFormat(trackFormat);
+    AMediaExtractor_delete(extractor);
+    ::close(fd);
+    return false;
+  }
+  const char* mimePtr = nullptr;
+  AMediaFormat_getString(trackFormat, AMEDIAFORMAT_KEY_MIME, &mimePtr);
+  const std::string mime = mimePtr != nullptr ? mimePtr : "";
+  int32_t rate = 0, ch = 0;
+  AMediaFormat_getInt32(trackFormat, AMEDIAFORMAT_KEY_SAMPLE_RATE, &rate);
+  AMediaFormat_getInt32(trackFormat, AMEDIAFORMAT_KEY_CHANNEL_COUNT, &ch);
+  int64_t durationUs = 0;
+  if (!AMediaFormat_getInt64(trackFormat, AMEDIAFORMAT_KEY_DURATION, &durationUs))
+    durationUs = 0;
+  int32_t bitrate = 0;
+  if (!AMediaFormat_getInt32(trackFormat, AMEDIAFORMAT_KEY_BIT_RATE, &bitrate))
+    bitrate = 0;
+  if (bitrate <= 0) {
+    uint8_t head[4096] = {};
+    const ssize_t n = ::pread(fd, head, sizeof(head), 0);
+    if (n > 0) bitrate = estimateMp3Bitrate(head, (std::size_t)n);
+  }
+  if (rate <= 0 || ch < 1) {
+    LOGE("bad track header: mime=%s rate=%d ch=%d", mime.c_str(), rate, ch);
+    deleteMediaFormat(trackFormat);
+    AMediaExtractor_delete(extractor);
+    ::close(fd);
+    return false;
+  }
+  if (AMediaExtractor_selectTrack(extractor, trackIndex) != AMEDIA_OK) {
+    LOGE("selectTrack failed");
+    deleteMediaFormat(trackFormat);
+    AMediaExtractor_delete(extractor);
+    ::close(fd);
+    return false;
+  }
+  AMediaCodec* codec =
+      AMediaCodec_createDecoderByType(mime.c_str());
+  if (codec == nullptr) {
+    LOGE("createDecoderByType failed for %s", mime.c_str());
+    deleteMediaFormat(trackFormat);
+    AMediaExtractor_delete(extractor);
+    ::close(fd);
+    return false;
+  }
+  if (AMediaCodec_configure(codec, trackFormat, nullptr, nullptr, 0) !=
+          AMEDIA_OK ||
+      AMediaCodec_start(codec) != AMEDIA_OK) {
+    LOGE("codec configure/start failed");
+    stopAndDeleteCodec(codec);
+    deleteMediaFormat(trackFormat);
+    AMediaExtractor_delete(extractor);
+    ::close(fd);
+    return false;
+  }
+  // --- publish state (the shared loadFile tail drives the rest) ---
+  extractor_ = extractor;
+  codec_ = codec;
+  rawFd_ = fd;
+  trackIndex_ = trackIndex;
+  codecMime_ = mime;
+  channels_ = ch;
+  fileSampleRate_ = rate;
+  fileDurationFrames_ = durationUsToFrames(durationUs, rate);
+  layout_ = detectLayout(channels_);
+  lossyFactor_ = lossyFactorFor(mime, bitrate);
+  LOGI("mediacodec: mime=%s rate=%d ch=%d bitrate=%d durUs=%lld lossy=%.2f",
+       mime.c_str(), rate, ch, bitrate, (long long)durationUs,
+       (double)lossyFactor_);
+  deleteMediaFormat(trackFormat);
+  return true;
+}
+
+void SpatialEngine::closeDecoder() {
+  stopAndDeleteCodec(asCodec(codec_));
+  codec_ = nullptr;
+  if (extractor_ != nullptr) {
+    AMediaExtractor_delete(asExtractor(extractor_));
+    extractor_ = nullptr;
+  }
+  if (rawFd_ >= 0) {
+    ::close(rawFd_);
+    rawFd_ = -1;
+  }
+  trackIndex_ = -1;
+  codecMime_.clear();
+  lossyFactor_ = 1.0f;
+}
+
+void SpatialEngine::decodeLoopCodec() {
+  auto* codec = asCodec(codec_);
+  auto* extractor = asExtractor(extractor_);
+  const int ch = std::max(1, channels_);
+  const int inRate = std::max(1, fileSampleRate_);
+  const int outRate = std::max(1, streamRate_);
+  const double ratio = static_cast<double>(outRate) / inRate;
+  const int outCapFrames =
+      static_cast<int>(std::ceil(kDecodeChunkFrames *
+                                 std::max(ratio, 1.0))) +
+      4096;
+  std::vector<float> resampled(static_cast<std::size_t>(outCapFrames) * ch);
+  std::vector<float> pcmBuf;
+  bool inputEos = false;
+  bool outputEos = false;
+
+  // Output sample format: 0 = unknown, 2 = PCM16, 4 = float.
+  // The output format's pcm-encoding (AudioFormat values: 2 = PCM
+  // 16-bit, 4 = float) is authoritative when present; otherwise the
+  // first non-silent buffer is classified by magnitude (float audio
+  // lies in [-2, 2] and is finite; s16 bytes reinterpreted as float
+  // essentially never do). Silence is identical either way and
+  // never locks the decision.
+  int pcmBytes = 0;
+  auto refreshPcmEncoding = [&]() {
+    if (codec == nullptr) return;
+    AMediaFormat* fmt = AMediaCodec_getOutputFormat(codec);
+    if (fmt != nullptr) {
+      int32_t enc = 0;
+      if (AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_PCM_ENCODING, &enc)) {
+        if (enc == 4) pcmBytes = 4;
+        if (enc == 2) pcmBytes = 2;
+      }
+      AMediaFormat_delete(fmt);
+    }
+  };
+  auto classifyPcm = [&](const uint8_t* base, std::size_t bytes) {
+    if (pcmBytes != 0) return pcmBytes;
+    const std::size_t n = bytes / sizeof(float);
+    const float* f = reinterpret_cast<const float*>(base);
+    bool anyNonzero = false;
+    bool looksFloat = true;
+    const std::size_t check = std::min<std::size_t>(n, 64);
+    for (std::size_t i = 0; i < check; ++i) {
+      const float v = f[i];
+      if (v != 0.0f) anyNonzero = true;
+      if (!std::isfinite(v) || v > 2.0f || v < -2.0f) {
+        looksFloat = false;
+        break;
+      }
+    }
+    if (!anyNonzero) return 4;
+    pcmBytes = looksFloat ? 4 : 2;
+    return pcmBytes;
+  };
+  refreshPcmEncoding();
+
+  auto writeFully = [&](const float* src, int frames) {
+    int written = 0;
+    while (written < frames &&
+           !stopDecode_.load(std::memory_order_relaxed)) {
+      if (pendingSeek_.load(std::memory_order_relaxed) >= 0) break;
+      const std::size_t w =
+          ring_.write(src + static_cast<std::size_t>(written) * ch,
+                      static_cast<std::size_t>(frames - written));
+      written += static_cast<int>(w);
+      if (w == 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  };
+
+  auto flushResamplerTail = [&]() {
+    int produced = 0;
+    while ((produced = resampler_.flush(resampled.data(), outCapFrames)) > 0) {
+      writeFully(resampled.data(), produced);
+      if (stopDecode_.load(std::memory_order_relaxed)) break;
+    }
+  };
+
+  // Recreate (not flush) the decoder on seek: a flush before the
+  // first output/format-change can lose codec-specific data, while
+  // a fresh configure from the extractor track format is always
+  // well-defined. Runs entirely on this decode thread.
+  auto handleSeek = [&]() {
+    const std::int64_t fileFrame =
+        pendingSeek_.exchange(-1, std::memory_order_acq_rel);
+    ring_.drainAll();
+    resampler_.reset();
+    stopAndDeleteCodec(codec);
+    codec = nullptr;
+    codec_ = nullptr;
+    AMediaExtractor_seekTo(extractor,
+                           fileFrame * 1000000 / std::max(inRate, 1),
+                           AMEDIAEXTRACTOR_SEEK_CLOSEST_SYNC);
+    AMediaFormat* fmt =
+        AMediaExtractor_getTrackFormat(extractor, trackIndex_);
+    AMediaCodec* fresh = (fmt != nullptr && !codecMime_.empty())
+                             ? AMediaCodec_createDecoderByType(
+                                   codecMime_.c_str())
+                             : nullptr;
+    if (fresh != nullptr && fmt != nullptr &&
+        AMediaCodec_configure(fresh, fmt, nullptr, nullptr, 0) ==
+            AMEDIA_OK &&
+        AMediaCodec_start(fresh) == AMEDIA_OK) {
+      codec = fresh;
+      codec_ = fresh;
+    } else {
+      LOGE("codec recreate after seek failed");
+      stopAndDeleteCodec(fresh);
+    }
+    deleteMediaFormat(fmt);
+    inputEos = false;
+    outputEos = false;
+    pcmBytes = 0;
+    if (codec != nullptr) refreshPcmEncoding();
+    decodeEof_.store(false, std::memory_order_relaxed);
+    finished_.store(false, std::memory_order_relaxed);
+  };
+
+  while (!stopDecode_.load(std::memory_order_relaxed)) {
+    if (pendingSeek_.load(std::memory_order_relaxed) >= 0) {
+      handleSeek();
+      if (codec == nullptr) {
+        decodeEof_.store(true, std::memory_order_relaxed);
+        break;
+      }
+    }
+    if (outputEos) {
+      // Park at end-of-stream until a seek (or stop) revives us,
+      // mirroring the FLAC path's transport behaviour.
+      while (!stopDecode_.load(std::memory_order_relaxed) &&
+             pendingSeek_.load(std::memory_order_relaxed) < 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      }
+      continue;
+    }
+
+    // Feed one compressed sample.
+    if (!inputEos) {
+      const ssize_t inputIdx = AMediaCodec_dequeueInputBuffer(codec, 5000);
+      if (inputIdx >= 0) {
+        std::size_t size = 0;
+        auto* buf = AMediaCodec_getInputBuffer(codec,
+                                               (std::size_t)inputIdx, &size);
+        if (buf != nullptr) {
+          const ssize_t n =
+              AMediaExtractor_readSampleData(extractor, buf, size);
+          const std::int64_t ptsUs = AMediaExtractor_getSampleTime(extractor);
+          const uint64_t timeUs =
+              ptsUs > 0 ? (uint64_t)ptsUs : (uint64_t)0;
+          if (n < 0) {
+            AMediaCodec_queueInputBuffer(codec, (std::size_t)inputIdx, 0, 0,
+                                         timeUs,
+                                         AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM);
+            inputEos = true;
+          } else {
+            AMediaCodec_queueInputBuffer(codec, (std::size_t)inputIdx,
+                                         (std::size_t)n, 0, timeUs, 0);
+            AMediaExtractor_advance(extractor);
+          }
+        } else {
+          std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+      }
+    }
+
+    // Drain whatever decoded PCM is ready.
+    AMediaCodecBufferInfo info{};
+    const ssize_t outputIdx =
+        AMediaCodec_dequeueOutputBuffer(codec, &info, 5000);
+    if (outputIdx == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED) {
+      refreshPcmEncoding();
+      continue;
+    }
+    if (outputIdx >= 0) {
+      const bool eos =
+          (info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) != 0;
+      const bool cfg =
+          (info.flags & AMEDIACODEC_BUFFER_FLAG_CODEC_CONFIG) != 0;
+      if (!cfg && info.size > 0) {
+        std::size_t outSize = 0;
+        uint8_t* buf = AMediaCodec_getOutputBuffer(
+            codec, (std::size_t)outputIdx, &outSize);
+        if (buf != nullptr && (std::size_t)info.offset <= outSize &&
+            (std::size_t)info.size <= outSize - (std::size_t)info.offset) {
+          const uint8_t* base = buf + info.offset;
+          const int bps = classifyPcm(base, (std::size_t)info.size);
+          const std::size_t frames = (std::size_t)info.size /
+                                     ((std::size_t)bps * (std::size_t)ch);
+          if (frames > 0) {
+            if (bps == 4) {
+              const float* pcm = reinterpret_cast<const float*>(base);
+              pcmBuf.assign(pcm, pcm + frames * (std::size_t)ch);
+            } else {
+              const int16_t* s16 =
+                  reinterpret_cast<const int16_t*>(base);
+              pcmBuf.resize(frames * (std::size_t)ch);
+              for (std::size_t i = 0; i < frames * (std::size_t)ch; ++i) {
+                pcmBuf[i] = s16[i] * (1.0f / 32768.0f);
+              }
+            }
+            const int produced = resampler_.process(
+                pcmBuf.data(), (int)frames, resampled.data(), outCapFrames);
+            if (produced > 0) writeFully(resampled.data(), produced);
+          }
+        }
+      }
+      AMediaCodec_releaseOutputBuffer(codec, (std::size_t)outputIdx, false);
+      if (eos) {
+        outputEos = true;
+        flushResamplerTail();
+        decodeEof_.store(true, std::memory_order_relaxed);
+      }
+    }
+  }
+}
+
+void SpatialEngine::decodeLoop() {
+  if (codec_ != nullptr) {
+    decodeLoopCodec();
+  } else {
+    decodeLoopFlac();
+  }
+}
 // ---------------------------------------------------------------------------
 // Audio callback (consumer): variable frames -> fixed 512-frame blocks
 // ---------------------------------------------------------------------------

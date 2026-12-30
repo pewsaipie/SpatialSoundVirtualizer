@@ -2,15 +2,15 @@
 
 // SpatialEngine: owns the whole playback pipeline.
 //
-//   SAF fd --fdopen--> dr_flac (decode thread)
+//   SAF fd --fdopen--> dr_flac / MediaCodec (decode thread)
 //        --interleaved float frames--> SPSC ring buffer
 //        --Oboe onAudioReady (this class)--> adaptive upmix to 12
 //        planar speaker buffers --> HrtfBank (512-frame blocks)
 //        --> stereo float output via a staging FIFO that adapts the
 //            fixed convolution blocks to Oboe's variable callback sizes.
 //
-// Threading: the decode thread only touches dr_flac and the ring buffer
-// producer side. The audio callback only touches prepared buffers and
+// Threading: the decode thread only touches the decoder (dr_flac or
+// MediaCodec) and the ring buffer producer side. The audio callback only touches prepared buffers and
 // atomics. Everything that allocates runs on the control thread before
 // the stream starts (see AGENTS.md for the repo-wide contract).
 
@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <memory>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -53,6 +54,7 @@ class SpatialEngine : public oboe::AudioStreamCallback {
   // Control thread. Loads the 11 bundled HRTF WAVs from assets/hrtf/
   // via AAssetManager + dr_wav. Falls back to identity IRs per speaker
   // when an asset is missing, so playback never depends on the assets.
+  // (LossyProfile.h: container sniffing + codec-aware dose.)
   bool init(AAssetManager* assetManager);
 
   // Control thread. Takes ownership of `fd` in all outcomes (closes it
@@ -66,13 +68,20 @@ class SpatialEngine : public oboe::AudioStreamCallback {
   void pause();
   void stop();  // pause + seek to 0
 
-  // Surround on/off (control thread): scales the derived
-  // ambience/height channels (and, for stereo inputs, the synthesised
-  // centre). Off leaves the front bed playing through the near-flat
-  // front HRIRs — a transparent A/B against the dry file.
+  // Surround on/off (control thread): gates every derived
+  // surround/height channel and the room layer. The synthesised
+  // centre fill is deliberately not gated (see
+  // SurroundConditioner.h). Lossy sources additionally scale the
+  // room/steering dose via lossyFactor_ (see LossyProfile.h).
   void setSurroundEnabled(bool enabled) {
-    conditioner_.setMix(enabled ? 1.0f : 0.0f);
-    ambience_.setMix(enabled ? 1.0f : 0.0f);
+    surroundOn_.store(enabled, std::memory_order_relaxed);
+    applySurroundState();
+  }
+  void applySurroundState() {
+    const bool on = surroundOn_.load(std::memory_order_relaxed);
+    conditioner_.setMix(on ? 1.0f : 0.0f);
+    ambience_.setMix(on ? lossyFactor_ : 0.0f);
+    steeredUpmix_.setLossyFactor(lossyFactor_);
   }
   bool surroundEnabled() const { return conditioner_.mix() > 0.5f; }
 
@@ -93,7 +102,7 @@ class SpatialEngine : public oboe::AudioStreamCallback {
   const char* layoutName() const { return layoutLabel(layout_); }
   bool isPlaying() const { return playing_.load(std::memory_order_relaxed); }
   bool isFinished() const { return finished_.load(std::memory_order_relaxed); }
-  bool hasFile() const { return flac_ != nullptr; }
+  bool hasFile() const { return flac_ != nullptr || codec_ != nullptr; }
   std::int32_t xRunCount() const {
     if (stream_ == nullptr) return 0;
     // Oboe 1.9: getXRunCount() wraps the count in a ResultWithValue
@@ -127,6 +136,10 @@ class SpatialEngine : public oboe::AudioStreamCallback {
   void closeStream();
   void closeCurrentFile();
   void decodeLoop();
+  void decodeLoopFlac();
+  void decodeLoopCodec();
+  bool openWithMediaCodec(int fd);
+  void closeDecoder();
   // Audio thread. Produces one 512-frame stereo block into the staging
   // buffers; returns false when the input is exhausted (after the EOF
   // tail-flush blocks) so the callback can stop the stream.
@@ -149,6 +162,13 @@ class SpatialEngine : public oboe::AudioStreamCallback {
 
   std::FILE* file_ = nullptr;
   drflac* flac_ = nullptr;
+  int rawFd_ = -1;             // owned fd (MediaCodec path)
+  void* extractor_ = nullptr;  // AMediaExtractor* (NDK, .cpp only)
+  void* codec_ = nullptr;      // AMediaCodec* (NDK, .cpp only)
+  int trackIndex_ = -1;        // selected extractor track (seek)
+  std::string codecMime_;      // decoder mime (codec recreation)
+  float lossyFactor_ = 1.0f;   // codec-aware dose (1.0 = FLAC)
+  std::atomic<bool> surroundOn_{true};
   int channels_ = 0;
   int fileSampleRate_ = 0;  // FLAC stream rate
   int streamRate_ = 0;      // device-native Oboe stream rate

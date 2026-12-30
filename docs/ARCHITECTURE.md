@@ -1,9 +1,11 @@
-# Architecture: local FLAC spatial audio engine
+# Architecture: local spatial audio engine (FLAC + compressed)
 
 This document records the pivot from the system output-effect prototype
 (session-0 `Equalizer`/`Virtualizer`, see `docs/PRODUCT_DESIGN.md`) to a
-dedicated local player: **Storage Access Framework file → `dr_flac`
-decode → adaptive upmix to a virtual 7.1.4 layout → `HrtfBank`
+dedicated local player: **Storage Access Framework file → decode
+(`dr_flac` for FLAC, Android `MediaCodec` for everything else —
+MP3/AAC/M4A/Opus/WebM) → adaptive upmix to a virtual 7.1.4 layout →
+`HrtfBank`
 binaural convolution → Oboe output**. The app no longer processes other
 apps' audio; it plays files the user picks, with a from-scratch
 "HRTF spatialiser" in native code.
@@ -68,7 +70,7 @@ OpenDocument picker (audio/flac, audio/x-flac, */*)
   → fdopen + drflac_open(read/seek/tell on FILE*)
   -> pFlac->channels / sampleRate select layout (1/2/6/8 ch, else stereo fold)
 
-decode thread ──drflac──▶ Resampler(file Hz → native stream Hz)──▶ SpscRingBuffer
+decode thread ──drflac/MediaCodec──▶ Resampler(file Hz → native stream Hz)──▶ SpscRingBuffer
 Oboe callback ──▶ staging FIFO ──▶ 512-frame blocks ──▶ upmixBlock ──▶ SurroundConditioner ──▶ HrtfBank
 HrtfBank: 11× forward FFT + multiply-accumulate (pre-scaled HRTF spectra)
           + 2× inverse FFT + overlap-add; LFE added dry to both ears
@@ -145,11 +147,11 @@ Virtual layout (indices match `openatmos::Speaker`):
 | Thread | Work | May allocate? |
 | --- | --- | --- |
 | Main (Kotlin) | Picker, UI, JNI control calls | Yes |
-| Decode | `dr_flac` reads → resample → ring-buffer writes; executes seeks | Yes (its own chunk buffers) |
+| Decode | `dr_flac` / `MediaCodec` reads → resample → ring-buffer writes; executes seeks | Yes (its own chunk buffers) |
 | Oboe callback | Ring reads, upmix, channel conditioning, `HrtfBank`, staging copy | **No** |
 
 Seeks cross threads through atomics: the control thread publishes a
-target frame + reset flag; the decode thread performs the `dr_flac`
+target frame + reset flag; the decode thread performs the decoder
 seek and drains the ring; the callback resets convolver tails/staging
 and re-bases the position counter. At most one stale block can slip
 through mid-seek (accepted Phase-1 behaviour).
@@ -200,6 +202,21 @@ identity tap.
   No LUFS normalisation yet.
 - Callback xruns (dropouts from CPU overruns or route clock drift)
   surface in the UI format line as `xruns N` for on-device diagnosis.
+- Compressed sources (v10): FLAC keeps the bit-identical `dr_flac`
+  path. Everything else (MP3, AAC/M4A, Opus/WebM, WAV) decodes via
+  NDK `MediaExtractor`/`MediaCodec` into the same float-PCM ring
+  pipeline (output-format-aware: float or 16-bit PCM both handled).
+  Container choice is a 16-byte magic sniff (`LossyProfile.h`:
+  fLaC/ID3+frame-sync/ADTS/ftyp/EBML); non-seekable fds that can't
+  be peeked fall back to the FLAC attempt exactly as before.
+  Seeks recreate the decoder (flush can lose codec-specific data).
+  Lossy material gets a codec-aware dose: the diffuseness steer and
+  the generated-room wet scale by bitrate tier (≥192 kbps 0.85,
+  ≥128 kbps 0.75, lower 0.65, unknown 0.80; FLAC 1.0 untouched) so
+  decorrelation/room diffusion doesn't smear pre-echo and joint-
+  stereo artifacts across channels. Front bed and discrete
+  channels are never dose-scaled. MP3 bitrate is estimated from
+  the first frame header when the track format omits it.
 - Playback stops with the activity (no foreground service / media
   notification yet); rotation releases the engine.
 - Seek position display can drift by a few blocks around the seek

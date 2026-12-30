@@ -20,5 +20,5 @@ add_library(spatialaudio SHARED
     HrtfBank.cpp
 )
 target_include_directories(spatialaudio PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(spatialaudio PRIVATE oboe::oboe kissfft android log)
+target_link_libraries(spatialaudio PRIVATE oboe::oboe kissfft android log mediandk)
 target_compile_options(spatialaudio PRIVATE -O2 -Wall)

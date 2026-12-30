@@ -8,6 +8,7 @@
 #include "RingBuffer.h"
 #include "GeneratedRoomAmbience.h"
 #include "SteeredUpmixer.h"
+#include "LossyProfile.h"
 #include "SurroundConditioner.h"
 #include "SpeakerLayout.h"
 
@@ -834,6 +835,90 @@ static void testAmbience() {
   }
 }
 
+
+// ---------------------------------------------------------------------------
+// 12. Lossy profile: container sniffing, dose tiers, dose scaling
+//     (derived channels scale, fronts never touched)
+// ---------------------------------------------------------------------------
+static void testLossyProfile() {
+  const uint8_t flac[8] = {'f', 'L', 'a', 'C', 0, 0, 0, 0};
+  CHECK(sniffContainer(flac, sizeof(flac)) == ContainerKind::Flac,
+        "sniff fLaC");
+  const uint8_t id3[8] = {'I', 'D', '3', 4, 0, 0, 0, 0};
+  CHECK(sniffContainer(id3, sizeof(id3)) == ContainerKind::Mp3,
+        "sniff ID3 -> MP3");
+  const uint8_t mp3frame[8] = {0xFF, 0xFB, 0x90, 0x00, 0, 0, 0, 0};
+  CHECK(sniffContainer(mp3frame, sizeof(mp3frame)) == ContainerKind::Mp3,
+        "sniff MP3 frame sync");
+  const uint8_t adts[8] = {0xFF, 0xF1, 0x50, 0x80, 0, 0, 0, 0};
+  CHECK(sniffContainer(adts, sizeof(adts)) == ContainerKind::AacAdts,
+        "sniff ADTS AAC");
+  const uint8_t mp4[12] = {0, 0, 0, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'};
+  CHECK(sniffContainer(mp4, sizeof(mp4)) == ContainerKind::Mp4,
+        "sniff MP4 ftyp");
+  const uint8_t ebml[8] = {0x1A, 0x45, 0xDF, 0xA3, 0, 0, 0, 0};
+  CHECK(sniffContainer(ebml, sizeof(ebml)) == ContainerKind::Matroska,
+        "sniff Matroska/WebM EBML");
+  CHECK(sniffContainer(nullptr, 0) == ContainerKind::Unknown,
+        "sniff null -> Unknown");
+  CHECK(sniffContainer(flac, 2) == ContainerKind::Unknown,
+        "sniff short -> Unknown");
+
+  CHECK(lossyFactorFor("audio/flac", 0) == 1.0f, "dose FLAC = 1.0");
+  CHECK(lossyFactorFor("audio/x-flac", 900000) == 1.0f,
+        "dose x-flac = 1.0");
+  CHECK(lossyFactorFor("audio/mpeg", 320000) == 0.85f, "dose 320k = 0.85");
+  CHECK(lossyFactorFor("audio/mpeg", 128000) == 0.75f, "dose 128k = 0.75");
+  CHECK(lossyFactorFor("audio/mpeg", 64000) == 0.65f, "dose 64k = 0.65");
+  CHECK(lossyFactorFor("audio/opus", 0) == 0.80f, "dose opus unknown = 0.80");
+  CHECK(lossyFactorFor("audio/mp4a-latm", 256000) == 0.85f,
+        "dose AAC 256k = 0.85");
+
+  // Dose scales the steered derives but never the fronts.
+  SteeredUpmixer up;
+  CHECK(up.prepare(48000), "dose steered prepare");
+  float bufs[kSpeakerCount][512];
+  float* ptrs[kSpeakerCount];
+  for (int i = 0; i < kSpeakerCount; ++i) ptrs[i] = bufs[i];
+  float in[512 * 2];
+  auto measure = [&](float dose) {
+    up.setLossyFactor(dose);
+    up.reset();
+    std::mt19937 rng(11);
+    std::uniform_real_distribution<float> unif(-0.7f, 0.7f);
+    double eSL = 0, eFL = 0;
+    long n = 0;
+    bool frontsExact = true;
+    for (int b = 0; b < 100; ++b) {
+      for (int i = 0; i < 512; ++i) {
+        in[i * 2] = unif(rng);
+        in[i * 2 + 1] = unif(rng);
+      }
+      up.process(in, 512, ptrs);
+      for (int i = 0; i < 512; ++i) {
+        frontsExact &= (bufs[kSpeakerFL][i] == in[i * 2]) &&
+                       (bufs[kSpeakerFR][i] == in[i * 2 + 1]);
+      }
+      if (b >= 50) {
+        for (int i = 0; i < 512; ++i) {
+          eSL += (double)bufs[kSpeakerSL][i] * bufs[kSpeakerSL][i];
+          eFL += (double)bufs[kSpeakerFL][i] * bufs[kSpeakerFL][i];
+          ++n;
+        }
+      }
+    }
+    CHECK(frontsExact, "dose never touches fronts");
+    return std::sqrt(eSL / (double)n) / std::sqrt(eFL / (double)n);
+  };
+  const double full = measure(1.0f);
+  const double half = measure(0.5f);
+  const double ratio = half / full;
+  printf("dose check: SL/FL full=%.4f half=%.4f ratio=%.3f\n", full, half,
+         ratio);
+  CHECK(ratio > 0.42 && ratio < 0.58, "dose 0.5 scales derives ~0.5x");
+  CHECK(up.lossyFactor() == 0.5f, "dose persists across reset");
+}
+
 int main() {
   testConvolution();
   testIrResampleAndLfe();
@@ -847,6 +932,7 @@ int main() {
   testPeakLimiter();
   testSteeredUpmix();
   testAmbience();
+  testLossyProfile();
   printf(failures ? "\n%d FAILURES\n" : "\nALL ENGINE CORE TESTS PASSED\n", failures);
   return failures ? 1 : 0;
 }

@@ -17,7 +17,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import java.util.Locale
 
 /**
- * Local FLAC player UI.
+ * Local audio player UI.
  *
  * Files are picked with the Storage Access Framework (no storage
  * permission needed), their [android.os.ParcelFileDescriptor] is
@@ -66,7 +66,7 @@ class MainActivity : ComponentActivity() {
         if (!engineReady) {
             setStatus("Native audio engine failed to start on this device.")
         } else {
-            setStatus("Open a .flac file to start listening.")
+            setStatus("Open an audio file to start listening.")
         }
         handler.post(poller)
     }
@@ -100,7 +100,7 @@ class MainActivity : ComponentActivity() {
         root.addView(title)
 
         val subtitle = TextView(this).apply {
-            text = "Local FLAC player with binaural 7.1.4 spatial audio"
+            text = "Local audio player with binaural 7.1.4 spatial audio"
             textSize = 16f
             setTextColor(0xFF55555D.toInt())
         }
@@ -108,7 +108,7 @@ class MainActivity : ComponentActivity() {
         root.addView(subtitle)
 
         val openButton = Button(this).apply {
-            text = "Open FLAC file"
+            text = "Open audio file"
             setOnClickListener { pickFlac.launch(FLAC_MIME_TYPES) }
         }
         root.addView(openButton, matchWrap())
@@ -280,7 +280,7 @@ class MainActivity : ComponentActivity() {
             trackInfo.text = "No file loaded"
             baseFormatInfo = ""
             formatInfo.text = "—"
-            setStatus("Could not decode that file. Choose a .flac file.")
+            setStatus("Could not decode that file. Try an audio file (FLAC, MP3, AAC/M4A, Opus).")
             return
         }
         hasTrack = true

@@ -32,6 +32,7 @@
 // engine's 512-frame staging, like upmixBlock).
 
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 
@@ -57,6 +58,19 @@ class SteeredUpmixer {
   }
 
   bool prepared() const { return prepared_; }
+
+  // Codec-aware dose (control thread): scales the diffuseness steer
+  // for lossy sources so ambience synthesis does not smear codec
+  // artifacts (pre-echo, joint-stereo HF) across channels. 1.0 =
+  // full dose (FLAC); see LossyProfile.h. Survives reset().
+  void setLossyFactor(float factor) noexcept {
+    if (factor < 0.4f) factor = 0.4f;
+    if (factor > 1.0f) factor = 1.0f;
+    lossyFactor_.store(factor, std::memory_order_relaxed);
+  }
+  float lossyFactor() const noexcept {
+    return lossyFactor_.load(std::memory_order_relaxed);
+  }
 
   void reset() noexcept {
     for (auto& ear : lpState_) {
@@ -132,7 +146,8 @@ class SteeredUpmixer {
             (sumE > 1e-12f) ? 1.0f - std::fabs(eL_[band] - eR_[band]) / sumE
                             : 0.0f;
         const float diffuse = (1.0f - std::fabs(rho)) * balance;
-        float steer = 0.60f + 0.75f * diffuse;
+        float steer = (0.60f + 0.75f * diffuse) *
+                      lossyFactor_.load(std::memory_order_relaxed);
         if (steer > 1.30f) steer = 1.30f;
 
         const float mid = (bl + br) * 0.5f;
@@ -224,6 +239,7 @@ class SteeredUpmixer {
   float smoothCoeff_ = 1.0f;
   int sampleRate_ = 0;
   bool prepared_ = false;
+  std::atomic<float> lossyFactor_{1.0f};
 };
 
 }  // namespace spatial
