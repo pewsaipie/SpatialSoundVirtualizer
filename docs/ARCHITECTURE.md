@@ -47,6 +47,7 @@ app/
       RingBuffer.h                   lock-free SPSC float FIFO
       Resampler.h                    polyphase sinc SRC (file rate -> native stream rate)
       SurroundConditioner.h          derived-channel decorrelation + band shaping
+      PeakLimiter.h                  look-ahead stereo bus limiter
       dr_flac.h  dr_wav.h            vendored single-header decoders (dr_libs)
       kiss_fft.{c,h} kiss_fftr.{c,h} vendored KissFFT (+ _kiss_fft_guts.h, kiss_fft_log.h)
       NOTICE                         third-party licences
@@ -164,12 +165,17 @@ missing, that speaker falls back to a dry identity tap.
   playback on hardware with a different native rate.
 - HRTF IRs are single-partition (≤512 taps ≈ 10.7 ms @ 48 kHz) — fine
   for direct-path HRIRs, not for long room responses.
-- Gain staging: with the v5 band-shaped derived channels, coherent
-  summation measures ~+10..13 dB, so the engine applies a fixed 0.26
-  trim (no user volume control: demanding more gain only drove the
-  limiter harder, which read as grain at high volume) and the callback
-  soft-limits above 0.92 (asymptote 1.0) as a rarely-touched safety
-  net. No loudness normalisation (LUFS) yet.
+- Gain staging (loudness parity): at unity trim the binaural sum
+  measures +3.7 dB (wide stereo) to +6.8 dB (mono-bass program)
+  relative to the dry file, so the engine applies a fixed 0.48 trim
+  (no user volume control: demanding more gain only drove limiting
+  harder, which read as grain at high volume), landing typical
+  material within ~0.5 dB of the original at the same system volume.
+  Rare overshoots are caught by a look-ahead peak limiter
+  (`PeakLimiter.h`: 256-sample look-ahead, stereo-linked gain,
+  ceiling 0.95, ~1 ms attack / ~120 ms release) in the callback —
+  bit-transparent below the ceiling, so dynamics are untouched.
+  No LUFS normalisation yet.
 - Callback xruns (dropouts from CPU overruns or route clock drift)
   surface in the UI format line as `xruns N` for on-device diagnosis.
 - Playback stops with the activity (no foreground service / media

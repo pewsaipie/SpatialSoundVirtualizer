@@ -157,8 +157,8 @@ class SurroundConditioner {
     switch (speaker) {
       case kSpeakerSL:  return {131, 97, 0.60f, 0.50f, 350.0, 9000.0};
       case kSpeakerSR:  return {149, 113, 0.60f, 0.50f, 350.0, 9000.0};
-      case kSpeakerRL:  return {167, 127, 0.60f, 0.50f, 400.0, 5500.0};
-      case kSpeakerRR:  return {113, 83, 0.60f, 0.50f, 400.0, 5500.0};
+      case kSpeakerRL:  return {251, 191, 0.60f, 0.50f, 400.0, 5500.0};
+      case kSpeakerRR:  return {197, 149, 0.60f, 0.50f, 400.0, 5500.0};
       case kSpeakerTFL: return {97, 73, 0.60f, 0.50f, 900.0, 7000.0};
       case kSpeakerTFR: return {127, 89, 0.60f, 0.50f, 900.0, 7000.0};
       case kSpeakerTRL: return {89, 67, 0.60f, 0.50f, 900.0, 6000.0};

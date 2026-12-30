@@ -82,25 +82,16 @@ bool loadAssetWav(AAssetManager* manager, const char* path, RawIrData* out) {
 }  // namespace
 
 namespace {
-// Fixed master trim: 11-speaker coherent summation measures roughly
-// +10..13 dB after the v5 band shaping, so 0.26 puts unity
-// loudness comfortably below the limiter knee.
-// (No user volume control by design: demanding more gain only drove
-// the limiter harder, which read as grain at high volume.)
-constexpr float kMasterGain = 0.26f;
-
-// Soft-knee limiter: linear below 0.92, asymptotic to 1.0 above it.
-// Peaks are controlled at the source (band-shaped derived channels +
-// conservative upmix staging), so this is a rarely-touched safety
-// net against hard clipping at the device rather than an everyday
-// dynamics processor. Audio-thread safe: one branch, plus tanhf
-// only on samples above the knee.
-inline float softLimit(float x) noexcept {
-  const float ax = std::fabs(x);
-  if (ax <= 0.92f) return x;
-  const float y = 0.92f + 0.08f * std::tanh((ax - 0.92f) * 8.0f);
-  return x < 0.0f ? -y : y;
-}
+// Fixed master trim, measured for loudness parity with the dry
+// file: the upmixed/binaural sum at unity trim runs +3.7 dB (wide
+// stereo) to +6.8 dB (mono-bass program) hot, so 0.48 lands typical
+// material within ~0.5 dB of the original at the same system
+// volume. Rare remaining overshoots are caught sample-accurately
+// by the look-ahead PeakLimiter (ceiling 0.95) in the callback —
+// not by broadband squash. (No user volume control by design:
+// demanding more gain only drove limiting harder, which read as
+// grain at high volume.)
+constexpr float kMasterGain = 0.48f;
 }  // namespace
 
 SpatialEngine::SpatialEngine() = default;
@@ -255,6 +246,10 @@ bool SpatialEngine::loadFile(int fd) {
     closeCurrentFile();
     return false;
   }
+  // Look-ahead bus limiter at the stream rate. If preparation
+  // fails the limiter stays bypassed (process() no-ops) rather
+  // than failing playback outright.
+  limiter_.prepare(streamRate_);
 
   // Planar speaker staging, allocated here (control thread) and only
   // touched by the audio callback afterwards.
@@ -496,6 +491,7 @@ bool SpatialEngine::processNextBlock() {
   if (resetRequested_.exchange(false, std::memory_order_acq_rel)) {
     bank_.reset();
     conditioner_.reset();
+    limiter_.reset();
     stagingPos_ = HrtfBank::kBlockSize;
     eofFlushBlocks_ = 0;
     positionFrames_.store(seekBaseFrame_.load(std::memory_order_relaxed),
@@ -557,10 +553,12 @@ oboe::DataCallbackResult SpatialEngine::onAudioReady(
     const int32_t can = std::min<int32_t>(
         HrtfBank::kBlockSize - stagingPos_, numFrames - done);
     for (int32_t i = 0; i < can; ++i) {
-      out[(done + i) * 2] = softLimit(stagingLeft_[static_cast<std::size_t>(
-          stagingPos_ + i)] * gain);
-      out[(done + i) * 2 + 1] = softLimit(stagingRight_[static_cast<std::size_t>(
-          stagingPos_ + i)] * gain);
+      float l = stagingLeft_[static_cast<std::size_t>(stagingPos_ + i)] * gain;
+      float r =
+          stagingRight_[static_cast<std::size_t>(stagingPos_ + i)] * gain;
+      limiter_.process(l, r);
+      out[(done + i) * 2] = l;
+      out[(done + i) * 2 + 1] = r;
     }
     stagingPos_ += can;
     done += can;

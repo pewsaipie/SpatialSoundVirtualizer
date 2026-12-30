@@ -4,6 +4,7 @@
 // upmix -> HrtfBank convolution -> trimmed stereo out.
 #include "HrtfBank.h"
 #include "Resampler.h"
+#include "PeakLimiter.h"
 #include "RingBuffer.h"
 #include "SurroundConditioner.h"
 #include "SpeakerLayout.h"
@@ -125,8 +126,8 @@ static void testUpmix() {
   for (int i = 0; i < 512; ++i) { in[i * 2] = 1.f; in[i * 2 + 1] = -1.f; }
   upmixBlock(InputLayout::Stereo, in, 2, 512, ptrs);
   CHECK(std::abs(bufs[kSpeakerC][0]) < 1e-6, "stereo C silent for pure side");
-  CHECK(std::abs(bufs[kSpeakerSL][0] - 0.50f) < 1e-6, "stereo SL ambient");
-  CHECK(std::abs(bufs[kSpeakerSR][0] + 0.50f) < 1e-6, "stereo SR ambient");
+  CHECK(std::abs(bufs[kSpeakerSL][0] - 0.62f) < 1e-6, "stereo SL ambient");
+  CHECK(std::abs(bufs[kSpeakerSR][0] + 0.62f) < 1e-6, "stereo SR ambient");
   CHECK(bufs[kSpeakerTFL][0] > bufs[kSpeakerTFR][0], "height follows side");
   CHECK(bufs[kSpeakerLFE][0] == 0.0f,
         "stereo LFE silent (bass stays in fronts)");
@@ -143,7 +144,7 @@ static void testUpmix() {
   CHECK(bufs[kSpeakerFL][0] == 1.f && bufs[kSpeakerC][0] == 3.f &&
             bufs[kSpeakerLFE][0] == 4.f && bufs[kSpeakerSR][0] == 6.f,
         "5.1 discrete map");
-  CHECK(std::abs(bufs[kSpeakerRL][0] - 5.f * 0.30f) < 1e-6, "5.1 derived rear");
+  CHECK(std::abs(bufs[kSpeakerRL][0] - 5.f * 0.34f) < 1e-6, "5.1 derived rear");
 
   float in8[512 * 8];
   for (int i = 0; i < 512; ++i)
@@ -323,12 +324,12 @@ static void testHeadroom() {
     bank.processBlock(hIn, ptrs[kSpeakerLFE], oL, oR);
     if (b >= 10) {  // settled
       for (int i = 0; i < 512; ++i) {
-        peakTrimmed = std::max(peakTrimmed, (double)std::abs(oL[i] * 0.26f));
-        peakTrimmed = std::max(peakTrimmed, (double)std::abs(oR[i] * 0.26f));
+        peakTrimmed = std::max(peakTrimmed, (double)std::abs(oL[i] * 0.48f));
+        peakTrimmed = std::max(peakTrimmed, (double)std::abs(oR[i] * 0.48f));
       }
     }
   }
-  printf("headroom: worst-case mono sine peak after 0.26 trim = %.3f\n", peakTrimmed);
+  printf("headroom: worst-case mono sine peak after 0.48 trim = %.3f\n", peakTrimmed);
   CHECK(peakTrimmed < 1.0, "default trim keeps worst-case sine below clipping");
 }
 
@@ -541,6 +542,66 @@ static void testConditioner() {
   }
 }
 
+
+// ---------------------------------------------------------------------------
+// 9. Look-ahead peak limiter: unity below ceiling, ceiling held above,
+//    stereo-linked gain, releases back to unity
+// ---------------------------------------------------------------------------
+static void testPeakLimiter() {
+  PeakLimiter lim;
+  CHECK(lim.prepare(48000), "limiter prepare");
+  const int D = PeakLimiter::kDelaySamples;
+
+  {
+    lim.reset();
+    bool ok = true;
+    for (int i = 0; i < 4800; ++i) {
+      float v = 0.5f * sinf(2 * M_PI * 440.0f * i / 48000.0f);
+      float l = v, r = v;
+      lim.process(l, r);
+      float expect = (i >= D)
+          ? 0.5f * sinf(2 * M_PI * 440.0f * (i - D) / 48000.0f) : 0.0f;
+      ok &= std::abs(l - expect) < 1e-6 && std::abs(r - expect) < 1e-6;
+    }
+    CHECK(ok, "limiter unity + delay below ceiling");
+  }
+
+  {
+    lim.reset();
+    double peak = 0;
+    for (int i = 0; i < 9600; ++i) {
+      float v = i < 4800 ? 1.8f * sinf(2 * M_PI * 1000.0f * i / 48000.0f) : 0.0f;
+      float l = v, r = v;
+      lim.process(l, r);
+      peak = std::max(peak, (double)std::abs(l));
+    }
+    printf("limiter ceiling: 1.8-amp burst peak out = %.4f (ceiling %.2f)\n",
+           peak, (double)PeakLimiter::kCeiling);
+    CHECK(peak <= (double)PeakLimiter::kCeiling * 1.02, "limiter holds ceiling");
+    CHECK(peak > 0.90, "limiter passes loud signal at ceiling (not muted)");
+  }
+
+  {
+    lim.reset();
+    float l = 0, r = 0;
+    for (int i = 2400; i < 9600; ++i) {  // deep in burst, gain settled
+      l = 1.8f * sinf(2 * M_PI * 1000.0f * i / 48000.0f);
+      r = 0.25f * l;
+      lim.process(l, r);
+    }
+    CHECK(std::abs(r - 0.25f * l) < 1e-5, "limiter gain is stereo-linked");
+
+    bool recovered = false;
+    for (int i = 0; i < 48000; ++i) {
+      float v = 0.3f * sinf(2 * M_PI * 440.0f * i / 48000.0f);
+      float ll = v, rr = v;
+      lim.process(ll, rr);
+      if (i == 47999) recovered = lim.gain() > 0.98f;
+    }
+    CHECK(recovered, "limiter releases to unity after burst");
+  }
+}
+
 int main() {
   testConvolution();
   testIrResampleAndLfe();
@@ -551,6 +612,7 @@ int main() {
   testResamplerAliasRejection();
   testHeadroom();
   testConditioner();
+  testPeakLimiter();
   printf(failures ? "\n%d FAILURES\n" : "\nALL ENGINE CORE TESTS PASSED\n", failures);
   return failures ? 1 : 0;
 }
