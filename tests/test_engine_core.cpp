@@ -6,6 +6,7 @@
 #include "Resampler.h"
 #include "PeakLimiter.h"
 #include "RingBuffer.h"
+#include "SteeredUpmixer.h"
 #include "SurroundConditioner.h"
 #include "SpeakerLayout.h"
 
@@ -578,7 +579,8 @@ static void testPeakLimiter() {
     printf("limiter ceiling: 1.8-amp burst peak out = %.4f (ceiling %.2f)\n",
            peak, (double)PeakLimiter::kCeiling);
     CHECK(peak <= (double)PeakLimiter::kCeiling * 1.02, "limiter holds ceiling");
-    CHECK(peak > 0.90, "limiter passes loud signal at ceiling (not muted)");
+    CHECK(peak > (double)PeakLimiter::kCeiling * 0.95,
+          "limiter passes loud signal at ceiling (not muted)");
   }
 
   {
@@ -602,6 +604,114 @@ static void testPeakLimiter() {
   }
 }
 
+
+// ---------------------------------------------------------------------------
+// 10. Steered upmixer: fronts bit-passthrough, mono stays front, diffuse
+//     content opens surrounds, hard pan stays put, reset deterministic
+// ---------------------------------------------------------------------------
+static void testSteeredUpmix() {
+  SteeredUpmixer up;
+  CHECK(up.prepare(48000), "steered prepare");
+  float bufs[kSpeakerCount][512];
+  float* ptrs[kSpeakerCount];
+  for (int i = 0; i < kSpeakerCount; ++i) ptrs[i] = bufs[i];
+  float in[512 * 2];
+
+  auto runBlocks = [&](int blocks, int mode, std::mt19937& rng) {
+    std::uniform_real_distribution<float> unif(-0.7f, 0.7f);
+    double eFL = 0, eSL = 0, eSR = 0;
+    long n = 0;
+    for (int b = 0; b < blocks; ++b) {
+      for (int i = 0; i < 512; ++i) {
+        float l = 0, r = 0;
+        if (mode == 1) {
+          l = r = 0.5f * sinf(2 * M_PI * 440.0f * (b * 512 + i) / 48000.0f);
+        } else if (mode == 2) {
+          l = unif(rng); r = unif(rng);
+        } else if (mode == 3) {
+          l = unif(rng); r = 0.0f;
+        }
+        in[i * 2] = l; in[i * 2 + 1] = r;
+      }
+      up.process(in, 512, ptrs);
+      if (b >= blocks / 2) {
+        for (int i = 0; i < 512; ++i) {
+          eFL += (double)bufs[kSpeakerFL][i] * bufs[kSpeakerFL][i];
+          eSL += (double)bufs[kSpeakerSL][i] * bufs[kSpeakerSL][i];
+          eSR += (double)bufs[kSpeakerSR][i] * bufs[kSpeakerSR][i];
+          ++n;
+        }
+      }
+    }
+    return std::vector<double>{std::sqrt(eFL / n), std::sqrt(eSL / n),
+                               std::sqrt(eSR / n)};
+  };
+
+  {
+    up.reset();
+    std::mt19937 rng(5);
+    auto e = runBlocks(100, 0, rng);
+    CHECK(e[0] == 0.0 && e[1] == 0.0, "steered silent in -> silent out");
+  }
+  {
+    // Fronts are a bit-transparent passthrough; LFE silent.
+    up.reset();
+    std::mt19937 rng(3);
+    std::uniform_real_distribution<float> unif(-0.7f, 0.7f);
+    bool ok = true;
+    for (int b = 0; b < 20; ++b) {
+      for (int i = 0; i < 512; ++i) { in[i * 2] = unif(rng); in[i * 2 + 1] = unif(rng); }
+      up.process(in, 512, ptrs);
+      for (int i = 0; i < 512; ++i) {
+        ok &= (bufs[kSpeakerFL][i] == in[i * 2]) &&
+              (bufs[kSpeakerFR][i] == in[i * 2 + 1]) &&
+              (bufs[kSpeakerLFE][i] == 0.0f);
+      }
+    }
+    CHECK(ok, "steered fronts bit-exact passthrough, LFE silent");
+  }
+  {
+    up.reset();
+    std::mt19937 rng(5);
+    auto e = runBlocks(200, 1, rng);
+    CHECK(e[1] < 1e-6 && e[2] < 1e-6, "steered mono stays in fronts");
+    CHECK(e[0] > 0.3, "steered mono front level sane");
+  }
+  double slDiffuse = 0, slPanned = 0;
+  {
+    up.reset();
+    std::mt19937 rng(6);
+    auto e = runBlocks(400, 2, rng);
+    slDiffuse = e[1];
+    printf("steered diffuse: SL/FL RMS ratio = %.3f\n", e[1] / e[0]);
+    CHECK(e[1] / e[0] > 0.35, "steered diffuse opens surrounds");
+  }
+  {
+    up.reset();
+    std::mt19937 rng(6);
+    auto e = runBlocks(400, 3, rng);
+    slPanned = e[1];
+    printf("steered hard-pan: SL/FL RMS ratio = %.3f\n", e[1] / e[0]);
+    CHECK(e[1] / e[0] < 0.40, "steered hard pan stays in front");
+  }
+  printf("steered diffuse/panned SL ratio = %.2f\n",
+         slDiffuse / (slPanned + 1e-12));
+  CHECK(slDiffuse / (slPanned + 1e-12) > 1.8, "diffuseness steers surround level");
+  {
+    std::mt19937 rng(8);
+    std::uniform_real_distribution<float> unif(-0.7f, 0.7f);
+    float inCopy[512 * 2];
+    for (int i = 0; i < 512; ++i) { inCopy[i * 2] = unif(rng); inCopy[i * 2 + 1] = unif(rng); }
+    up.reset(); up.process(inCopy, 512, ptrs);
+    float snap[512];
+    for (int i = 0; i < 512; ++i) snap[i] = bufs[kSpeakerSL][i];
+    up.reset(); up.process(inCopy, 512, ptrs);
+    bool same = true;
+    for (int i = 0; i < 512; ++i) same &= (bufs[kSpeakerSL][i] == snap[i]);
+    CHECK(same, "steered reset is deterministic");
+  }
+}
+
 int main() {
   testConvolution();
   testIrResampleAndLfe();
@@ -613,6 +723,7 @@ int main() {
   testHeadroom();
   testConditioner();
   testPeakLimiter();
+  testSteeredUpmix();
   printf(failures ? "\n%d FAILURES\n" : "\nALL ENGINE CORE TESTS PASSED\n", failures);
   return failures ? 1 : 0;
 }

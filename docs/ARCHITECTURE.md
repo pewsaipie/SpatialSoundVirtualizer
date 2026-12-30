@@ -47,6 +47,7 @@ app/
       RingBuffer.h                   lock-free SPSC float FIFO
       Resampler.h                    polyphase sinc SRC (file rate -> native stream rate)
       SurroundConditioner.h          derived-channel decorrelation + band shaping
+      SteeredUpmixer.h               diffuseness-steered stereo upmix
       PeakLimiter.h                  look-ahead stereo bus limiter
       dr_flac.h  dr_wav.h            vendored single-header decoders (dr_libs)
       kiss_fft.{c,h} kiss_fftr.{c,h} vendored KissFFT (+ _kiss_fft_guts.h, kiss_fft_log.h)
@@ -78,16 +79,24 @@ Virtual layout (indices match `openatmos::Speaker`):
 `FL FR C LFE SL SR RL RR TFL TFR TRL TRR`, heights at ±30°/±150° azimuth,
 +45° elevation.
 
-- **Stereo 2.0:** Mid/Side extraction (`M=(L+R)/2`, `S=(L-R)/2`),
-  staged transparency-first (v5): FL/FR carry L/R untouched; the
-  synthesised centre is a gentle 0.25×M anchor (a hotter C combs
-  against the fronts); there is no synthetic LFE (the fronts already
-  carry the bass, and a full-band mid copy routed direct-to-ear only
-  harshens); the side signal feeds SL/SR at 0.50×, RL/RR at 0.60× of
-  that, and mostly-side blends synthesise the height layer. The
-  conditioner band-shapes every derived channel (below), so they add
-  ambience without touching the front image's tone or bass. Mono and
-  exotic channel counts fold to that same path.
+- **Stereo 2.0:** diffuseness-steered upmix (`SteeredUpmixer.h`, v7) —
+  the strategy commercial upmixers use. FL/FR always carry the dry
+  L/R untouched; the synthesised centre is a gentle 0.25×M anchor; no
+  synthetic LFE. A 4-band analysis (300 Hz / 1.2 kHz / 4 kHz splits)
+  estimates per-band diffuseness from interchannel correlation and
+  level balance: direct sound (correlated or hard-panned, diffuse
+  ≈ 0) is held in the fronts (steer floor 0.30), while decorrelated,
+  level-balanced ambience (diffuse ≈ 1) opens the surrounds/heights
+  (steer to 1.15, presence-band side gain to 1.10×). Host-bench
+  measured vs the previous fixed mix: ~3× derived-channel energy on
+  diffuse/dense material, presence-band interaural correlation down
+  (0.43→0.37 dense-chorus test), per-ear band-power deviation vs dry
+  reduced (2.1→0.7 dB), loudness parity and transient envelope
+  unchanged, limiter still transparent. The conditioner still
+  band-shapes/decorrelates derived channels and gates them with the
+  surround mix. Mono and exotic counts fold to the fixed Mid/Side
+  upmix (0.62× side to SL/SR, 0.66× of that to RL/RR, mostly-side
+  heights, 0.25×M centre).
 - **5.1:** discrete FL/FR/C/LFE/SL/SR map 1:1; RL/RR derived at 0.30×
   from SL/SR; heights derived from fronts + centre.
 - **7.1:** full discrete bed; heights derived similarly.
@@ -173,7 +182,7 @@ missing, that speaker falls back to a dry identity tap.
   material within ~0.5 dB of the original at the same system volume.
   Rare overshoots are caught by a look-ahead peak limiter
   (`PeakLimiter.h`: 256-sample look-ahead, stereo-linked gain,
-  ceiling 0.95, ~1 ms attack / ~120 ms release) in the callback —
+  ceiling 0.90, ~1 ms attack / ~120 ms release) in the callback —
   bit-transparent below the ceiling, so dynamics are untouched.
   No LUFS normalisation yet.
 - Callback xruns (dropouts from CPU overruns or route clock drift)

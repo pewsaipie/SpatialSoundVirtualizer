@@ -87,7 +87,7 @@ namespace {
 // stereo) to +6.8 dB (mono-bass program) hot, so 0.48 lands typical
 // material within ~0.5 dB of the original at the same system
 // volume. Rare remaining overshoots are caught sample-accurately
-// by the look-ahead PeakLimiter (ceiling 0.95) in the callback —
+// by the look-ahead PeakLimiter (ceiling 0.90) in the callback —
 // not by broadband squash. (No user volume control by design:
 // demanding more gain only drove limiting harder, which read as
 // grain at high volume.)
@@ -250,6 +250,9 @@ bool SpatialEngine::loadFile(int fd) {
   // fails the limiter stays bypassed (process() no-ops) rather
   // than failing playback outright.
   limiter_.prepare(streamRate_);
+  // Diffuseness-steered stereo upmix. If preparation fails the
+  // engine falls back to the fixed upmix in SpeakerLayout.h.
+  steeredUpmix_.prepare(streamRate_);
 
   // Planar speaker staging, allocated here (control thread) and only
   // touched by the audio callback afterwards.
@@ -492,6 +495,7 @@ bool SpatialEngine::processNextBlock() {
     bank_.reset();
     conditioner_.reset();
     limiter_.reset();
+    steeredUpmix_.reset();
     stagingPos_ = HrtfBank::kBlockSize;
     eofFlushBlocks_ = 0;
     positionFrames_.store(seekBaseFrame_.load(std::memory_order_relaxed),
@@ -521,8 +525,13 @@ bool SpatialEngine::processNextBlock() {
     eofFlushBlocks_ = 0;
   }
 
-  upmixBlock(layout_, inputInterleaved_.data(), inChannels,
-             HrtfBank::kBlockSize, speakerPtrs_);
+  if (layout_ == InputLayout::Stereo && steeredUpmix_.prepared()) {
+    steeredUpmix_.process(inputInterleaved_.data(), HrtfBank::kBlockSize,
+                          speakerPtrs_);
+  } else {
+    upmixBlock(layout_, inputInterleaved_.data(), inChannels,
+               HrtfBank::kBlockSize, speakerPtrs_);
+  }
   conditioner_.process(speakerPtrs_, layout_, HrtfBank::kBlockSize);
   bank_.processBlock(hrtfInputs_, speakerPtrs_[kSpeakerLFE],
                      stagingLeft_.data(), stagingRight_.data());

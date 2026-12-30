@@ -14,7 +14,7 @@
 //     image; attack smoothing ~1 ms, release ~120 ms, so gain moves
 //     are inaudible on program material. Below the ceiling the
 //     limiter is exactly unity gain (bit-transparent, delayed).
-//   - Ceiling 0.95 leaves a little headroom for any downstream
+//   - Ceiling 0.90 leaves headroom for any downstream
 //     fixed-point conversion in the device path.
 //
 // Threading: prepare() allocates on the control thread; process()
@@ -31,7 +31,7 @@ namespace spatial {
 
 class PeakLimiter {
  public:
-  static constexpr float kCeiling = 0.95f;
+  static constexpr float kCeiling = 0.90f;
   static constexpr int kDelaySamples = 256;
 
   bool prepare(int sampleRate) {
