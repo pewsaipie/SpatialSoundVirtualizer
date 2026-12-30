@@ -31,7 +31,7 @@ class MainActivity : ComponentActivity() {
     private var engineReady = false
     private var scrubbing = false
     private var hasTrack = false
-    private var baseFormatInfo = 
+    private var baseFormatInfo = ""
 
     private lateinit var trackInfo: TextView
     private lateinit var formatInfo: TextView
