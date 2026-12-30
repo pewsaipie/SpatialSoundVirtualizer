@@ -83,9 +83,9 @@ class SpatialEngine : public oboe::AudioStreamCallback {
   bool hasFile() const { return flac_ != nullptr; }
   std::int32_t xRunCount() const {
     if (stream_ == nullptr) return 0;
-    // Oboe 1.9: getXRunCount() wraps the count in a ResultWithValue.
-    const oboe::ResultWithValue<std::int32_t> result = stream_->getXRunCount();
-    return result.result == oboe::Result::OK ? result.value : 0;
+    // Oboe 1.9: getXRunCount() wraps the count in a ResultWithValue
+    // accessed via value() (0 when the stream query fails).
+    return stream_->getXRunCount().value();
   }
 
   void release();
