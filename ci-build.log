@@ -15,36 +15,117 @@ Daemon will be stopped at the end of the build
 > Task :app:parseDebugLocalResources
 > Task :app:processDebugMainManifest
 > Task :app:processDebugManifest
-> Task :app:processDebugManifestForPackage
 > Task :app:javaPreCompileDebug
 > Task :app:mergeDebugShaders
 > Task :app:compileDebugShaders NO-SOURCE
 > Task :app:generateDebugAssets UP-TO-DATE
 > Task :app:mergeDebugAssets
-> Task :app:desugarDebugFileDependencies
+> Task :app:processDebugManifestForPackage
 > Task :app:compressDebugAssets
+> Task :app:desugarDebugFileDependencies
 > Task :app:processDebugResources
 > Task :app:checkDebugDuplicateClasses
-
 > Task :app:compileDebugKotlin
-e: The daemon has terminated unexpectedly on startup attempt #1 with error code: 0. The daemon process output:
-    1. Kotlin compile daemon is ready
-
+> Task :app:compileDebugJavaWithJavac NO-SOURCE
+> Task :app:dexBuilderDebug
+> Task :app:mergeDebugGlobalSynthetics
+> Task :app:processDebugJavaRes
 > Task :app:mergeLibDexDebug
-
-> Task :app:configureCMakeDebug[arm64-v8a] FAILED
-[CXX5304] This version only understands SDK XML versions up to 3 but an SDK XML file of version 4 was encountered. This can happen if you use versions of Android Studio and the command-line tools that were released at different times.
-[CXX5304] This version only understands SDK XML versions up to 3 but an SDK XML file of version 4 was encountered. This can happen if you use versions of Android Studio and the command-line tools that were released at different times.
-C/C++: /home/runner/work/SpatialSoundVirtualizer/SpatialSoundVirtualizer/app/src/main/cpp/CMakeLists.txt debug|arm64-v8a : com.google.prefab.api.NoMatchingLibraryException: No compatible library found for //oboe/oboe. Rejected the following libraries:
-
+> Task :app:mergeProjectDexDebug
+> Task :app:mergeDebugJavaResource
 > Task :app:mergeExtDexDebug
-gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_2-1798632049703.json
+
+> Task :app:configureCMakeDebug[arm64-v8a]
+[CXX5304] This version only understands SDK XML versions up to 3 but an SDK XML file of version 4 was encountered. This can happen if you use versions of Android Studio and the command-line tools that were released at different times.
+[CXX5304] This version only understands SDK XML versions up to 3 but an SDK XML file of version 4 was encountered. This can happen if you use versions of Android Studio and the command-line tools that were released at different times.
+
+> Task :app:buildCMakeDebug[arm64-v8a] FAILED
+C/C++: ninja: Entering directory `/home/runner/work/SpatialSoundVirtualizer/SpatialSoundVirtualizer/app/.cxx/Debug/126o524a/arm64-v8a'
+C/C++: /usr/local/lib/android/sdk/ndk/27.0.12077973/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++ --target=aarch64-none-linux-android29 --sysroot=/usr/local/lib/android/sdk/ndk/27.0.12077973/toolchains/llvm/prebuilt/linux-x86_64/sysroot -Dspatialaudio_EXPORTS -I/home/runner/work/SpatialSoundVirtualizer/SpatialSoundVirtualizer/app/src/main/cpp -isystem /home/runner/.gradle/caches/8.9/transforms/7f4df773978707332d1ded4aebb50865/transformed/oboe-1.9.0/prefab/modules/oboe/include -g -DANDROID -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -D_FORTIFY_SOURCE=2 -Wformat -Werror=format-security   -fno-limit-debug-info  -fPIC -O2 -Wall -std=c++17 -MD -MT CMakeFiles/spatialaudio.dir/SpatialFlacEngine.cpp.o -MF CMakeFiles/spatialaudio.dir/SpatialFlacEngine.cpp.o.d -o CMakeFiles/spatialaudio.dir/SpatialFlacEngine.cpp.o -c /home/runner/work/SpatialSoundVirtualizer/SpatialSoundVirtualizer/app/src/main/cpp/SpatialFlacEngine.cpp
+C/C++: In file included from /home/runner/work/SpatialSoundVirtualizer/SpatialSoundVirtualizer/app/src/main/cpp/SpatialFlacEngine.cpp:5:
+C/C++: /home/runner/work/SpatialSoundVirtualizer/SpatialSoundVirtualizer/app/src/main/cpp/SpatialFlacEngine.h:86:60: error: non-virtual member function marked 'override' hides virtual member function
+C/C++:    86 |                                         int32_t numFrames) override;
+C/C++:       |                                                            ^
+C/C++: /home/runner/.gradle/caches/8.9/transforms/7f4df773978707332d1ded4aebb50865/transformed/oboe-1.9.0/prefab/modules/oboe/include/oboe/AudioStreamCallback.h:85:32: note: hidden overloaded virtual function 'oboe::AudioStreamDataCallback::onAudioReady' declared here: type mismatch at 1st parameter ('AudioStream *' vs 'oboe::AudioStreamBase *')
+C/C++:    85 |     virtual DataCallbackResult onAudioReady(
+C/C++:       |                                ^
+C/C++: In file included from /home/runner/work/SpatialSoundVirtualizer/SpatialSoundVirtualizer/app/src/main/cpp/SpatialFlacEngine.cpp:5:
+C/C++: /home/runner/work/SpatialSoundVirtualizer/SpatialSoundVirtualizer/app/src/main/cpp/SpatialFlacEngine.h:88:49: error: only virtual member functions can be marked 'override'
+C/C++:    88 |                             oboe::Result error) override {
+C/C++:       |                                                 ^~~~~~~~
+C/C++: /home/runner/work/SpatialSoundVirtualizer/SpatialSoundVirtualizer/app/src/main/cpp/SpatialFlacEngine.h:93:48: error: only virtual member functions can be marked 'override'
+C/C++:    93 |                            oboe::Result error) override {
+C/C++:       |                                                ^~~~~~~~
+C/C++: /home/runner/work/SpatialSoundVirtualizer/SpatialSoundVirtualizer/app/src/main/cpp/SpatialFlacEngine.cpp:320:16: error: no member named 'convertResultToText' in namespace 'oboe'; did you mean 'convertToText'?
+C/C++:   320 |          oboe::convertResultToText(result));
+C/C++:       |          ~~~~~~^~~~~~~~~~~~~~~~~~~
+C/C++:       |                convertToText
+C/C++: /home/runner/work/SpatialSoundVirtualizer/SpatialSoundVirtualizer/app/src/main/cpp/SpatialFlacEngine.cpp:21:67: note: expanded from macro 'LOGE'
+C/C++:    21 | #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+C/C++:       |                                                                   ^~~~~~~~~~~
+C/C++: /home/runner/.gradle/caches/8.9/transforms/7f4df773978707332d1ded4aebb50865/transformed/oboe-1.9.0/prefab/modules/oboe/include/oboe/Utilities.h:60:14: note: 'convertToText' declared here
+C/C++:    60 | const char * convertToText(FromType input);
+C/C++:       |              ^
+C/C++: /home/runner/work/SpatialSoundVirtualizer/SpatialSoundVirtualizer/app/src/main/cpp/SpatialFlacEngine.cpp:511:17: error: allocating an object of abstract class type 'spatial::SpatialEngine'
+C/C++:   511 |   gEngine = new spatial::SpatialEngine();
+C/C++:       |                 ^
+C/C++: /home/runner/.gradle/caches/8.9/transforms/7f4df773978707332d1ded4aebb50865/transformed/oboe-1.9.0/prefab/modules/oboe/include/oboe/AudioStreamCallback.h:85:32: note: unimplemented pure virtual method 'onAudioReady' in 'SpatialEngine'
+C/C++:    85 |     virtual DataCallbackResult onAudioReady(
+C/C++:       |                                ^
+C/C++: 5 errors generated.
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_2-1798632186108.json
 
 FAILURE: Build failed with an exception.
 
 * What went wrong:
-Execution failed for task ':app:configureCMakeDebug[arm64-v8a]'.
-> [CXX1212] /home/runner/work/SpatialSoundVirtualizer/SpatialSoundVirtualizer/app/src/main/cpp/CMakeLists.txt debug|arm64-v8a : User is using a static STL but library requires a shared STL [//oboe/oboe]
+Execution failed for task ':app:buildCMakeDebug[arm64-v8a]'.
+> com.android.ide.common.process.ProcessException: ninja: Entering directory `/home/runner/work/SpatialSoundVirtualizer/SpatialSoundVirtualizer/app/.cxx/Debug/126o524a/arm64-v8a'
+  [1/6] Building C object CMakeFiles/kissfft.dir/kiss_fftr.c.o
+  [2/6] Building C object CMakeFiles/kissfft.dir/kiss_fft.c.o
+  [3/6] Linking C static library libkissfft.a
+  [4/6] Building CXX object CMakeFiles/spatialaudio.dir/HrtfBank.cpp.o
+  [5/6] Building CXX object CMakeFiles/spatialaudio.dir/SpatialFlacEngine.cpp.o
+  FAILED: CMakeFiles/spatialaudio.dir/SpatialFlacEngine.cpp.o 
+  /usr/local/lib/android/sdk/ndk/27.0.12077973/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++ --target=aarch64-none-linux-android29 --sysroot=/usr/local/lib/android/sdk/ndk/27.0.12077973/toolchains/llvm/prebuilt/linux-x86_64/sysroot -Dspatialaudio_EXPORTS -I/home/runner/work/SpatialSoundVirtualizer/SpatialSoundVirtualizer/app/src/main/cpp -isystem /home/runner/.gradle/caches/8.9/transforms/7f4df773978707332d1ded4aebb50865/transformed/oboe-1.9.0/prefab/modules/oboe/include -g -DANDROID -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -D_FORTIFY_SOURCE=2 -Wformat -Werror=format-security   -fno-limit-debug-info  -fPIC -O2 -Wall -std=c++17 -MD -MT CMakeFiles/spatialaudio.dir/SpatialFlacEngine.cpp.o -MF CMakeFiles/spatialaudio.dir/SpatialFlacEngine.cpp.o.d -o CMakeFiles/spatialaudio.dir/SpatialFlacEngine.cpp.o -c /home/runner/work/SpatialSoundVirtualizer/SpatialSoundVirtualizer/app/src/main/cpp/SpatialFlacEngine.cpp
+  In file included from /home/runner/work/SpatialSoundVirtualizer/SpatialSoundVirtualizer/app/src/main/cpp/SpatialFlacEngine.cpp:5:
+  /home/runner/work/SpatialSoundVirtualizer/SpatialSoundVirtualizer/app/src/main/cpp/SpatialFlacEngine.h:86:60: error: non-virtual member function marked 'override' hides virtual member function
+     86 |                                         int32_t numFrames) override;
+        |                                                            ^
+  /home/runner/.gradle/caches/8.9/transforms/7f4df773978707332d1ded4aebb50865/transformed/oboe-1.9.0/prefab/modules/oboe/include/oboe/AudioStreamCallback.h:85:32: note: hidden overloaded virtual function 'oboe::AudioStreamDataCallback::onAudioReady' declared here: type mismatch at 1st parameter ('AudioStream *' vs 'oboe::AudioStreamBase *')
+     85 |     virtual DataCallbackResult onAudioReady(
+        |                                ^
+  In file included from /home/runner/work/SpatialSoundVirtualizer/SpatialSoundVirtualizer/app/src/main/cpp/SpatialFlacEngine.cpp:5:
+  /home/runner/work/SpatialSoundVirtualizer/SpatialSoundVirtualizer/app/src/main/cpp/SpatialFlacEngine.h:88:49: error: only virtual member functions can be marked 'override'
+     88 |                             oboe::Result error) override {
+        |                                                 ^~~~~~~~
+  /home/runner/work/SpatialSoundVirtualizer/SpatialSoundVirtualizer/app/src/main/cpp/SpatialFlacEngine.h:93:48: error: only virtual member functions can be marked 'override'
+     93 |                            oboe::Result error) override {
+        |                                                ^~~~~~~~
+  /home/runner/work/SpatialSoundVirtualizer/SpatialSoundVirtualizer/app/src/main/cpp/SpatialFlacEngine.cpp:320:16: error: no member named 'convertResultToText' in namespace 'oboe'; did you mean 'convertToText'?
+    320 |          oboe::convertResultToText(result));
+        |          ~~~~~~^~~~~~~~~~~~~~~~~~~
+        |                convertToText
+  /home/runner/work/SpatialSoundVirtualizer/SpatialSoundVirtualizer/app/src/main/cpp/SpatialFlacEngine.cpp:21:67: note: expanded from macro 'LOGE'
+     21 | #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+        |                                                                   ^~~~~~~~~~~
+  /home/runner/.gradle/caches/8.9/transforms/7f4df773978707332d1ded4aebb50865/transformed/oboe-1.9.0/prefab/modules/oboe/include/oboe/Utilities.h:60:14: note: 'convertToText' declared here
+     60 | const char * convertToText(FromType input);
+        |              ^
+  /home/runner/work/SpatialSoundVirtualizer/SpatialSoundVirtualizer/app/src/main/cpp/SpatialFlacEngine.cpp:511:17: error: allocating an object of abstract class type 'spatial::SpatialEngine'
+    511 |   gEngine = new spatial::SpatialEngine();
+        |                 ^
+  /home/runner/.gradle/caches/8.9/transforms/7f4df773978707332d1ded4aebb50865/transformed/oboe-1.9.0/prefab/modules/oboe/include/oboe/AudioStreamCallback.h:85:32: note: unimplemented pure virtual method 'onAudioReady' in 'SpatialEngine'
+     85 |     virtual DataCallbackResult onAudioReady(
+        |                                ^
+  5 errors generated.
+  ninja: build stopped: subcommand failed.
+  
+  C++ build system [build] failed while executing:
+      /usr/local/lib/android/sdk/cmake/3.22.1/bin/ninja \
+        -C \
+        /home/runner/work/SpatialSoundVirtualizer/SpatialSoundVirtualizer/app/.cxx/Debug/126o524a/arm64-v8a \
+        spatialaudio
+    from /home/runner/work/SpatialSoundVirtualizer/SpatialSoundVirtualizer/app
 
 * Try:
 > Run with --stacktrace option to get the stack trace.
@@ -52,8 +133,8 @@ Execution failed for task ':app:configureCMakeDebug[arm64-v8a]'.
 > Run with --scan to get full insights.
 > Get more help at https://help.gradle.org.
 
-BUILD FAILED in 46s
-23 actionable tasks: 23 executed
+BUILD FAILED in 59s
+29 actionable tasks: 29 executed
 ===== APK output tree =====
--rw-r--r-- 1 runner runner 26K Dec 30 12:01 app/build/outputs/logs/manifest-merger-debug-report.txt
+-rw-r--r-- 1 runner runner 26K Dec 30 12:03 app/build/outputs/logs/manifest-merger-debug-report.txt
 ===== end outputs =====
