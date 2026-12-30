@@ -44,7 +44,6 @@ jobs:
       - name: Assemble debug APK
         run: gradle --no-daemon assembleDebug
 
-      # TEMPORARY delivery step (remove after APK delivery).
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
