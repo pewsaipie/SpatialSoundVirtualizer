@@ -53,7 +53,7 @@ jobs:
 
       # TEMPORARY delivery step (remove after APK delivery).
       - name: Publish APK to branch (temporary delivery)
-        if: success() && github.event_name == 'workflow_dispatch' && github.ref_type == 'branch'
+        if: success() && github.ref_type == 'branch'
         run: |
           mkdir -p artifacts
           cp app/build/outputs/apk/debug/app-debug.apk artifacts/app-debug.apk
